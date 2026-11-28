@@ -3,8 +3,8 @@
 #include <string.h>
 
 static esp_err_t thermometer_read_values(thermometer_t *thermometer,
-                                         float *temperature_c,
-                                         float *humidity_percent)
+                                         float *temp,
+                                         float *humid)
 {
     float     temperature = NAN;
     float     humidity = NAN;
@@ -12,22 +12,20 @@ static esp_err_t thermometer_read_values(thermometer_t *thermometer,
 
     if (!thermometer || !thermometer->initialized || !thermometer->backend ||
         !thermometer->backend->read_measurements ||
-        (!temperature_c && !humidity_percent))
+        (!temp && !humid))
         return ESP_ERR_INVALID_ARG;
 
     rc = thermometer->backend->read_measurements(
-        thermometer->context, temperature_c ? &temperature : NULL,
-        humidity_percent ? &humidity : NULL);
+        thermometer->context, temp ? &temperature : NULL, humid ? &humidity : NULL);
     if (rc != ESP_OK)
         return rc;
-    if ((temperature_c && !isfinite(temperature)) ||
-        (humidity_percent && !isfinite(humidity)))
+    if ((temp && !isfinite(temperature)) || (humid && !isfinite(humidity)))
         return ESP_ERR_INVALID_RESPONSE;
 
-    if (temperature_c)
-        *temperature_c = temperature;
-    if (humidity_percent)
-        *humidity_percent = humidity;
+    if (temp)
+        *temp = temperature;
+    if (humid)
+        *humid = humidity;
     return ESP_OK;
 }
 
@@ -43,26 +41,25 @@ esp_err_t thermometer_init(thermometer_t *thermometer,
     return ESP_OK;
 }
 
-esp_err_t thermometer_read(thermometer_t *thermometer, float *temperature_c)
+esp_err_t thermometer_read(thermometer_t *thermometer, float *temp)
 {
-    if (!temperature_c)
+    if (!temp)
         return ESP_ERR_INVALID_ARG;
-    return thermometer_read_values(thermometer, temperature_c, NULL);
+    return thermometer_read_values(thermometer, temp, NULL);
 }
 
 esp_err_t thermometer_read_humidity(thermometer_t *thermometer,
-                                    float *humidity_percent)
+                                    float *humid)
 {
-    if (!humidity_percent)
+    if (!humid)
         return ESP_ERR_INVALID_ARG;
-    return thermometer_read_values(thermometer, NULL, humidity_percent);
+    return thermometer_read_values(thermometer, NULL, humid);
 }
 
 esp_err_t thermometer_read_measurements(thermometer_t *thermometer,
-                                        float *temperature_c,
-                                        float *humidity_percent)
+                                        float *temp, float *humid)
 {
-    return thermometer_read_values(thermometer, temperature_c, humidity_percent);
+    return thermometer_read_values(thermometer, temp, humid);
 }
 
 esp_err_t thermometer_deinit(thermometer_t *thermometer)

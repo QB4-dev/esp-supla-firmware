@@ -12,8 +12,7 @@
  * backend and context must remain valid until thermometer_deinit() succeeds.
  */
 typedef struct thermometer_backend {
-    esp_err_t (*read_measurements)(void *context, float *temperature_c,
-                                   float *humidity_percent);
+    esp_err_t (*read_measurements)(void *context, float *temp, float *humid);
 } thermometer_backend_t;
 
 /**
@@ -24,8 +23,8 @@ typedef struct thermometer_backend {
  */
 typedef struct thermometer {
     const thermometer_backend_t *backend;
-    void *context;
-    bool initialized;
+    void                        *context;
+    bool                         initialized;
 } thermometer_t;
 
 /**
@@ -36,30 +35,29 @@ typedef struct thermometer {
  * @param context Backend context passed to the read operation.
  * @return ESP_OK on success, or ESP_ERR_INVALID_ARG for invalid arguments.
  */
-esp_err_t thermometer_init(thermometer_t *thermometer,
-                           const thermometer_backend_t *backend, void *context);
+esp_err_t thermometer_init(thermometer_t *thermometer, const thermometer_backend_t *backend,
+                           void *context);
 
 /**
  * @brief Read the current temperature in degrees Celsius.
  *
  * @param thermometer Initialized thermometer instance.
- * @param temperature_c Output temperature in degrees Celsius.
+ * @param temp Output temperature in degrees Celsius.
  * @return ESP_OK on success, or an ESP-IDF/backend error code. A non-finite
  *         reading is reported as ESP_ERR_INVALID_RESPONSE.
  */
-esp_err_t thermometer_read(thermometer_t *thermometer, float *temperature_c);
+esp_err_t thermometer_read(thermometer_t *thermometer, float *temp);
 
 /**
  * @brief Read the current relative humidity.
  *
  * @param thermometer Initialized thermometer instance.
- * @param humidity_percent Output relative humidity in percent.
+ * @param humid Output relative humidity in percent.
  * @return ESP_OK on success, ESP_ERR_NOT_SUPPORTED if humidity is unavailable,
  *         or an ESP-IDF/backend error code. A non-finite reading is reported
  *         as ESP_ERR_INVALID_RESPONSE.
  */
-esp_err_t thermometer_read_humidity(thermometer_t *thermometer,
-                                    float *humidity_percent);
+esp_err_t thermometer_read_humidity(thermometer_t *thermometer, float *humid);
 
 /**
  * @brief Read temperature and relative humidity in one backend operation.
@@ -69,15 +67,13 @@ esp_err_t thermometer_read_humidity(thermometer_t *thermometer,
  * the same sensor sample.
  *
  * @param thermometer Initialized thermometer instance.
- * @param temperature_c Optional output temperature in degrees Celsius.
- * @param humidity_percent Optional output relative humidity in percent.
+ * @param temp Optional output temperature in degrees Celsius.
+ * @param humid Optional output relative humidity in percent.
  * @return ESP_OK on success, ESP_ERR_NOT_SUPPORTED if a requested measurement
  *         is unavailable, or an ESP-IDF/backend error code. Non-finite
  *         readings are reported as ESP_ERR_INVALID_RESPONSE.
  */
-esp_err_t thermometer_read_measurements(thermometer_t *thermometer,
-                                        float *temperature_c,
-                                        float *humidity_percent);
+esp_err_t thermometer_read_measurements(thermometer_t *thermometer, float *temp, float *humid);
 
 /**
  * @brief Disconnect the backend from a thermometer instance.
