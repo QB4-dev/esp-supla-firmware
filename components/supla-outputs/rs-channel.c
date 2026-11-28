@@ -46,8 +46,8 @@ struct rs_nvs_state {
 
 struct rs_channel_data {
     SemaphoreHandle_t   mutex;
-    gpio_num_t          gpio_open;
-    gpio_num_t          gpio_close;
+    relay_t            *relay_open;
+    relay_t            *relay_close;
     enum rs_state       state;
     enum rs_state       last_state;
     bool                calibration;
@@ -58,6 +58,33 @@ struct rs_channel_data {
     esp_timer_handle_t  timer;
     struct rs_nvs_state nvs_state;
 };
+
+static bool is_initialized_relay(const relay_t *relay)
+{
+    return relay && relay->initialized && relay->backend && relay->backend->set_state &&
+           relay->backend->get_state;
+}
+
+static int rs_set_outputs(struct rs_channel_data *data, enum rs_state state)
+{
+    int open_rc;
+    int close_rc;
+
+    switch (state) {
+    case RS_STATE_OPENING:
+        close_rc = relay_off(data->relay_close);
+        return close_rc == ESP_OK ? relay_on(data->relay_open) : close_rc;
+    case RS_STATE_CLOSING:
+        open_rc = relay_off(data->relay_open);
+        return open_rc == ESP_OK ? relay_on(data->relay_close) : open_rc;
+    case RS_STATE_IDLE:
+        open_rc = relay_off(data->relay_open);
+        close_rc = relay_off(data->relay_close);
+        return open_rc != ESP_OK ? open_rc : close_rc;
+    default:
+        return ESP_ERR_INVALID_ARG;
+    }
+}
 
 static int supla_rs_channel_get_base_function(supla_channel_t *ch)
 {
@@ -187,15 +214,14 @@ static int supla_rs_channel_internal_stop(supla_channel_t *ch)
 
     data->state = RS_STATE_IDLE;
     data->target_pos = data->real_pos;
-    gpio_set_level(data->gpio_open, 0);
-    gpio_set_level(data->gpio_close, 0);
-    return ESP_OK;
+    return rs_set_outputs(data, RS_STATE_IDLE);
 }
 
 static int supla_rs_set(supla_channel_t *ch, TSD_SuplaChannelNewValue *new_value)
 {
     char task = new_value->value[0];
     char tilt = new_value->value[1];
+    int  rc = ESP_OK;
 
     uint32_t open = ((new_value->DurationMS >> 0) & 0xFFFF) * 100;
     uint32_t close = ((new_value->DurationMS >> 16) & 0xFFFF) * 100;
@@ -204,29 +230,29 @@ static int supla_rs_set(supla_channel_t *ch, TSD_SuplaChannelNewValue *new_value
 
     switch (task) {
     case 0: // STOP
-        supla_rs_channel_move_stop(ch);
+        rc = supla_rs_channel_move_stop(ch);
         break;
     case 1: //MOVE DOWN
-        supla_rs_channel_move_down(ch);
+        rc = supla_rs_channel_move_down(ch);
         break;
     case 2: //MOVE UP
-        supla_rs_channel_move_up(ch);
+        rc = supla_rs_channel_move_up(ch);
         break;
     case 3: //DOWN_OR_STOP
-        supla_rs_channel_move_down_or_stop(ch);
+        rc = supla_rs_channel_move_down_or_stop(ch);
         break;
     case 4: //UP_OR_STOP
-        supla_rs_channel_move_up_or_stop(ch);
+        rc = supla_rs_channel_move_up_or_stop(ch);
         break;
     case 5: // STEP_BY_STEP
-        supla_rs_channel_step_by_step(ch);
+        rc = supla_rs_channel_step_by_step(ch);
         break;
     default:
         if (task >= 10 && task <= 110)
-            supla_rs_channel_set_target_position(ch, task - 10);
+            rc = supla_rs_channel_set_target_position(ch, task - 10);
         break;
     }
-    return SUPLA_RESULT_TRUE;
+    return rc == ESP_OK ? SUPLA_RESULT_TRUE : rc;
 }
 
 static int supla_rs_tick(supla_channel_t *ch)
@@ -236,6 +262,7 @@ static int supla_rs_tick(supla_channel_t *ch)
     int                     base_func, opening_time, closing_time; // tilting_time;
     float                   diff;
     int8_t                  position;
+    int                     output_rc = ESP_OK;
     TickType_t              ticks = xTaskGetTickCount();
 
     CHANNEL_SEMAPHORE_TAKE(data->mutex);
@@ -256,30 +283,30 @@ static int supla_rs_tick(supla_channel_t *ch)
     switch (data->state) {
     case RS_STATE_IDLE:
     default:
-        gpio_set_level(data->gpio_open, 0);
-        gpio_set_level(data->gpio_close, 0);
+        output_rc = rs_set_outputs(data, RS_STATE_IDLE);
         break;
     case RS_STATE_OPENING:
         diff = opening_time ? (100.0 * RS_TIMER_INTERVAL / opening_time) : 0;
         data->real_pos = (data->real_pos > 0) ? (data->real_pos - diff) : 0;
         if (diff && data->real_pos > data->target_pos) {
-            gpio_set_level(data->gpio_open, 1);
-            gpio_set_level(data->gpio_close, 0);
+            output_rc = rs_set_outputs(data, RS_STATE_OPENING);
         } else {
-            supla_rs_channel_internal_stop(ch);
+            output_rc = supla_rs_channel_internal_stop(ch);
         }
         break;
     case RS_STATE_CLOSING:
         diff = closing_time ? (100.0 * RS_TIMER_INTERVAL / closing_time) : 0;
         data->real_pos = (data->real_pos < 100) ? (data->real_pos + diff) : 100;
         if (diff && data->real_pos < data->target_pos) {
-            gpio_set_level(data->gpio_open, 0);
-            gpio_set_level(data->gpio_close, 1);
+            output_rc = rs_set_outputs(data, RS_STATE_CLOSING);
         } else {
-            supla_rs_channel_internal_stop(ch);
+            output_rc = supla_rs_channel_internal_stop(ch);
         }
         break;
     }
+
+    if (output_rc != ESP_OK)
+        ESP_LOGE(TAG, "Failed to apply roller relay state: %s", esp_err_to_name(output_rc));
 
     if (ticks - data->report_tick > pdMS_TO_TICKS(RS_REPORT_INTERVAL)) {
         data->report_tick = ticks;
@@ -326,7 +353,7 @@ static int supla_rs_tick(supla_channel_t *ch)
         }
     }
     CHANNEL_SEMAPHORE_GIVE(data->mutex);
-    return ESP_OK;
+    return output_rc;
 }
 
 static void rs_timer_event(void *ch)
@@ -447,7 +474,22 @@ static int supla_rs_on_calcfg_from_srv(supla_channel_t *ch, TSD_DeviceCalCfgRequ
 
 supla_channel_t *supla_rs_channel_create(const struct rs_channel_config *config)
 {
-    const supla_channel_config_t supla_channel_config = {
+    supla_channel_config_t supla_channel_config;
+    esp_timer_create_args_t timer_args = {
+        .name = "rs",
+        .dispatch_method = ESP_TIMER_TASK,
+        .callback = rs_timer_event,
+    };
+    struct rs_channel_data *data;
+    supla_channel_t *ch;
+    int rc;
+
+    if (!config || !is_initialized_relay(config->relay_open) ||
+        !is_initialized_relay(config->relay_close) ||
+        config->relay_open == config->relay_close)
+        return NULL;
+
+    supla_channel_config = (supla_channel_config_t){
         .type = SUPLA_CHANNELTYPE_RELAY,
         .supported_functions = config->supported_functions,
         .sync_values_onchange = true,
@@ -460,20 +502,7 @@ supla_channel_t *supla_rs_channel_create(const struct rs_channel_config *config)
         .on_config_recv = supla_rs_config_from_srv
     };
 
-    const gpio_config_t gpio_conf = {
-        .pin_bit_mask = (1ULL << config->gpio_open) | (1ULL << config->gpio_close),
-        .mode = GPIO_MODE_OUTPUT,
-        .intr_type = GPIO_INTR_DISABLE //
-    };
-
-    esp_timer_create_args_t timer_args = {
-        .name = "rs",
-        .dispatch_method = ESP_TIMER_TASK,
-        .callback = rs_timer_event,
-    };
-    struct rs_channel_data *data;
-
-    supla_channel_t *ch = supla_channel_create(&supla_channel_config);
+    ch = supla_channel_create(&supla_channel_config);
     if (!ch)
         return NULL;
 
@@ -483,41 +512,87 @@ supla_channel_t *supla_rs_channel_create(const struct rs_channel_config *config)
         return NULL;
     }
 
-    supla_channel_set_data(ch, data);
     data->mutex = xSemaphoreCreateMutex();
+    if (!data->mutex) {
+        free(data);
+        supla_channel_free(ch);
+        return NULL;
+    }
+
+    data->relay_open = config->relay_open;
+    data->relay_close = config->relay_close;
     data->state = RS_STATE_IDLE;
     data->last_state = data->state;
     data->real_pos = -1;
     data->target_pos = data->real_pos;
-    data->gpio_open = config->gpio_open;
-    data->gpio_close = config->gpio_close;
+    supla_channel_set_data(ch, data);
+    rc = rs_set_outputs(data, RS_STATE_IDLE);
+    if (rc != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to initialize roller relays: %s", esp_err_to_name(rc));
+        vSemaphoreDelete(data->mutex);
+        supla_channel_set_data(ch, NULL);
+        free(data);
+        supla_channel_free(ch);
+        return NULL;
+    }
 
-    gpio_config(&gpio_conf);
-    gpio_set_level(data->gpio_open, 0);
-    gpio_set_level(data->gpio_close, 0);
     timer_args.arg = ch;
 
-    esp_timer_create(&timer_args, &data->timer);
-    esp_timer_start_periodic(data->timer, RS_TIMER_INTERVAL * 1000);
+    rc = esp_timer_create(&timer_args, &data->timer);
+    if (rc == ESP_OK)
+        rc = esp_timer_start_periodic(data->timer, RS_TIMER_INTERVAL * 1000);
+    if (rc != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to start roller timer: %s", esp_err_to_name(rc));
+        if (data->timer)
+            esp_timer_delete(data->timer);
+        vSemaphoreDelete(data->mutex);
+        supla_channel_set_data(ch, NULL);
+        free(data);
+        supla_channel_free(ch);
+        return NULL;
+    }
     return ch;
 }
 
 int supla_rs_channel_delete(supla_channel_t *ch)
 {
-    struct rs_channel_data *data = supla_channel_get_data(ch);
-    esp_timer_delete(data->timer);
+    struct rs_channel_data *data;
+    int                     output_rc;
+    int                     timer_rc;
+
+    if (!ch)
+        return ESP_ERR_INVALID_ARG;
+
+    data = supla_channel_get_data(ch);
+    if (!data)
+        return supla_channel_free(ch);
+
+    timer_rc = esp_timer_stop(data->timer);
+    if (timer_rc != ESP_OK && timer_rc != ESP_ERR_INVALID_STATE)
+        return timer_rc;
+    CHANNEL_SEMAPHORE_TAKE(data->mutex);
+    output_rc = supla_rs_channel_internal_stop(ch);
+    CHANNEL_SEMAPHORE_GIVE(data->mutex);
+    timer_rc = esp_timer_delete(data->timer);
+    if (timer_rc != ESP_OK)
+        return timer_rc;
+
+    supla_channel_set_data(ch, NULL);
+    vSemaphoreDelete(data->mutex);
     free(data);
-    return supla_channel_free(ch);
+    int free_rc = supla_channel_free(ch);
+    return output_rc != ESP_OK ? output_rc : free_rc;
 }
 
 int supla_rs_channel_move_stop(supla_channel_t *ch)
 {
     struct rs_channel_data *data = supla_channel_get_data(ch);
+    int                     rc;
 
     CHANNEL_SEMAPHORE_TAKE(data->mutex);
-    supla_rs_channel_internal_stop(ch);
+    rc = supla_rs_channel_internal_stop(ch);
     CHANNEL_SEMAPHORE_GIVE(data->mutex);
-    return ESP_OK;
+    return rc;
 }
 
 int supla_rs_channel_move_down(supla_channel_t *ch)
@@ -545,40 +620,43 @@ int supla_rs_channel_move_up(supla_channel_t *ch)
 int supla_rs_channel_move_down_or_stop(supla_channel_t *ch)
 {
     struct rs_channel_data *data = supla_channel_get_data(ch);
+    int                     rc = ESP_OK;
 
     CHANNEL_SEMAPHORE_TAKE(data->mutex);
     if (data->state != RS_STATE_IDLE) {
-        supla_rs_channel_internal_stop(ch);
+        rc = supla_rs_channel_internal_stop(ch);
     } else {
         data->state = RS_STATE_CLOSING;
         data->target_pos = 100;
     }
     CHANNEL_SEMAPHORE_GIVE(data->mutex);
-    return ESP_OK;
+    return rc;
 }
 
 int supla_rs_channel_move_up_or_stop(supla_channel_t *ch)
 {
     struct rs_channel_data *data = supla_channel_get_data(ch);
+    int                     rc = ESP_OK;
 
     CHANNEL_SEMAPHORE_TAKE(data->mutex);
     if (data->state != RS_STATE_IDLE) {
-        supla_rs_channel_internal_stop(ch);
+        rc = supla_rs_channel_internal_stop(ch);
     } else {
         data->state = RS_STATE_OPENING;
         data->target_pos = 0;
     }
     CHANNEL_SEMAPHORE_GIVE(data->mutex);
-    return ESP_OK;
+    return rc;
 }
 
 int supla_rs_channel_step_by_step(supla_channel_t *ch)
 {
     struct rs_channel_data *data = supla_channel_get_data(ch);
+    int                     rc = ESP_OK;
 
     CHANNEL_SEMAPHORE_TAKE(data->mutex);
     if (data->state != RS_STATE_IDLE) {
-        supla_rs_channel_internal_stop(ch);
+        rc = supla_rs_channel_internal_stop(ch);
     } else if (data->last_state == RS_STATE_OPENING) {
         data->state = RS_STATE_CLOSING;
         data->target_pos = 100;
@@ -593,7 +671,7 @@ int supla_rs_channel_step_by_step(supla_channel_t *ch)
         data->target_pos = 0;
     }
     CHANNEL_SEMAPHORE_GIVE(data->mutex);
-    return ESP_OK;
+    return rc;
 }
 
 int supla_rs_channel_set_target_position(supla_channel_t *ch, int8_t target)

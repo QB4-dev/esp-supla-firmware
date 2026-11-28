@@ -14,6 +14,7 @@
 #include <status-led.h>
 #include <binary-sensor.h>
 #include <rs-channel.h>
+#include <relay-gpio.h>
 
 #ifdef CONFIG_BSP_NODE_MCU
 
@@ -41,6 +42,16 @@ bsp_t *const bsp = &brd_nodemcu;
 static supla_dev_t        *supla_dev;
 static supla_status_led_t *status_led;
 static supla_channel_t    *rs_channel;
+static relay_t             rs_open_relay;
+static relay_t             rs_close_relay;
+static relay_gpio_config_t rs_open_relay_config = {
+    .gpio_num = GPIO_NUM_4,
+    .active_high = true,
+};
+static relay_gpio_config_t rs_close_relay_config = {
+    .gpio_num = GPIO_NUM_5,
+    .active_high = true,
+};
 
 static void button_cb(button_t *btn, button_state_t state)
 {
@@ -69,6 +80,15 @@ esp_err_t board_early_init(void)
     settings_nvs_read(bsp->settings_pack);
     settings_pack_print(bsp->settings_pack);
     button_init(&btn);
+
+    esp_err_t rc = relay_gpio_init(&rs_open_relay, &rs_open_relay_config);
+    if (rc != ESP_OK)
+        return rc;
+    rc = relay_gpio_init(&rs_close_relay, &rs_close_relay_config);
+    if (rc != ESP_OK) {
+        relay_deinit(&rs_open_relay);
+        return rc;
+    }
     return ESP_OK;
 }
 
@@ -80,14 +100,16 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     };
 
     struct rs_channel_config rs_channel_conf = {
-        .gpio_open = GPIO_NUM_4,
-        .gpio_close = GPIO_NUM_5,
+        .relay_open = &rs_open_relay,
+        .relay_close = &rs_close_relay,
         .default_function = SUPLA_CHANNELFNC_CONTROLLINGTHEROLLERSHUTTER,
         .supported_functions = RS_CH_SUPPORTED_FUNC_BITS //
     };
 
     status_led = supla_status_led_init(dev, &led_conf);
     rs_channel = supla_rs_channel_create(&rs_channel_conf);
+    if (!rs_channel)
+        return ESP_FAIL;
     supla_channel_set_default_caption(rs_channel, "RS");
 
     supla_dev_add_channel(dev, rs_channel);
