@@ -12,7 +12,8 @@
 #include <board.h>
 #include <button.h>
 #include <generic-input.h>
-#include <dht-sensor.h>
+#include <thermometer-channel.h>
+#include <thermometer-dht.h>
 #include <relay-channel.h>
 
 #ifdef CONFIG_BSP_ESP01_USB_DHT
@@ -43,7 +44,8 @@ static bsp_t brd_esp01_usb = { .id = "ESP-01 USB DHT",
 
 bsp_t *const bsp = &brd_esp01_usb;
 
-static supla_channel_t *dht_channel;
+static supla_channel_t *thermometer_channel;
+static thermometer_dht_t dht_thermometer;
 
 static void button_cb(button_t *btn, button_state_t state)
 {
@@ -76,16 +78,34 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     settings_nvs_read(bsp->settings_pack);
     setting_t *dht_type_set = settings_pack_find(bsp->settings_pack, "DHT", "TYPE");
 
-    struct dht_channel_config dht_conf = {
-        .sensor_type = dht_type_set ? dht_type_set->oneof.val : DHT_TYPE_AM2301,
-        .gpio = GPIO_NUM_2,
+    dht_sensor_type_t sensor_type =
+        dht_type_set ? dht_type_set->oneof.val : DHT_TYPE_AM2301;
+    esp_err_t err = thermometer_dht_init(&dht_thermometer, sensor_type, GPIO_NUM_2);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to initialize DHT thermometer: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    const struct thermometer_channel_config thermometer_conf = {
+        .thermometer = &dht_thermometer.thermometer,
+        .default_caption = "DHT",
+        .include_humidity = true,
     };
 
     button_init(&btn);
-    dht_channel = supla_channel_dht_create(&dht_conf);
-    supla_dev_add_channel(dev, dht_channel);
+    thermometer_channel = supla_thermometer_channel_create(&thermometer_conf);
+    if (!thermometer_channel) {
+        thermometer_dht_deinit(&dht_thermometer);
+        return ESP_ERR_NO_MEM;
+    }
+    if (supla_dev_add_channel(dev, thermometer_channel) != SUPLA_RESULT_TRUE) {
+        supla_thermometer_channel_delete(thermometer_channel);
+        thermometer_channel = NULL;
+        thermometer_dht_deinit(&dht_thermometer);
+        return ESP_FAIL;
+    }
 
-    ESP_LOGI(TAG, "board init completed with sensor: %s", dht_type_labels[dht_conf.sensor_type]);
+    ESP_LOGI(TAG, "board init completed with sensor: %s", dht_type_labels[sensor_type]);
     return ESP_OK;
 }
 

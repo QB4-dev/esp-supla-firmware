@@ -12,7 +12,6 @@
 #include <board.h>
 #include <button.h>
 #include <generic-input.h>
-#include <dht-sensor.h>
 #include <relay-channel.h>
 #include <relay-gpio.h>
 
