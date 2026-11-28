@@ -6,4 +6,4 @@
 # in the build directory. This behaviour is entirely configurable,
 # please read the ESP-IDF documents if you need to do this.
 #
-COMPONENT_DEPENDS += basic supla-sensors supla-outputs
+COMPONENT_DEPENDS += basic supla-sensors supla-outputs relay-gpio thermometer-dht
