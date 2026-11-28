@@ -13,6 +13,7 @@
 #include <button.h>
 #include <status-led.h>
 #include <thermostat-channel.h>
+#include <thermometer-channel.h>
 
 #ifdef CONFIG_BSP_NODE_MCU
 
@@ -31,12 +32,6 @@ static supla_status_led_t *status_led;
 static supla_channel_t    *hvac_channel;
 
 static supla_channel_t *temp_channel;
-
-static supla_channel_config_t temp_channel_config = {
-    .type = SUPLA_CHANNELTYPE_THERMOMETER,
-    .supported_functions = SUPLA_CHANNELFNC_THERMOMETER,
-    .default_function = SUPLA_CHANNELFNC_THERMOMETER,
-};
 
 static esp_err_t read_temperature_c(void *context, float *temperature_c)
 {
@@ -121,15 +116,16 @@ esp_err_t board_supla_init(supla_dev_t *dev)
         return err;
     }
 
-    temp_channel = supla_channel_create(&temp_channel_config);
+    const struct thermometer_channel_config thermometer_conf = {
+        .thermometer = &room_thermometer,
+    };
+    temp_channel = supla_thermometer_channel_create(&thermometer_conf);
     if (!temp_channel) {
         relay_deinit(&heater_relay);
         thermometer_deinit(&room_thermometer);
         return ESP_ERR_NO_MEM;
     }
-
     struct thermostat_channel_config hvac_channel_conf = {
-        .thermometer = &room_thermometer,
         .relay = &heater_relay,
         .thermometer_channel = temp_channel,
         .setpoint_c = 22.0,      // default setpoint in Celsius
@@ -140,7 +136,7 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     status_led = supla_status_led_init(dev, &led_conf);
     hvac_channel = supla_thermostat_channel_create(&hvac_channel_conf);
     if (!hvac_channel) {
-        supla_channel_free(temp_channel);
+        supla_thermometer_channel_delete(temp_channel);
         relay_deinit(&heater_relay);
         thermometer_deinit(&room_thermometer);
         return ESP_ERR_NO_MEM;
@@ -148,13 +144,14 @@ esp_err_t board_supla_init(supla_dev_t *dev)
 
     if (supla_dev_add_channel(dev, temp_channel) != SUPLA_RESULT_TRUE) {
         supla_thermostat_channel_delete(hvac_channel);
-        supla_channel_free(temp_channel);
+        supla_thermometer_channel_delete(temp_channel);
         relay_deinit(&heater_relay);
         thermometer_deinit(&room_thermometer);
         return ESP_FAIL;
     }
     if (supla_dev_add_channel(dev, hvac_channel) != SUPLA_RESULT_TRUE) {
         supla_thermostat_channel_delete(hvac_channel);
+        supla_thermometer_channel_delete(temp_channel);
         relay_deinit(&heater_relay);
         thermometer_deinit(&room_thermometer);
         return ESP_FAIL;

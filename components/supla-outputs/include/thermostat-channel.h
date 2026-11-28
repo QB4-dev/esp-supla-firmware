@@ -20,8 +20,10 @@
  * @note Add the main thermometer channel to the same SUPLA device before this
  * channel so its channel number can be used in the HVAC configuration.
  * Add the auxiliary thermometer before this channel as well, when configured.
- * The thermometer, relay, and SUPLA channel objects are borrowed and must
- * remain valid until the thermostat channel is deleted.
+ * The thermometer channels must be created with
+ * supla_thermometer_channel_create(). The relay, fallback thermometer, and
+ * channel objects are borrowed and must remain valid until the thermostat
+ * channel is deleted.
  * Manual and weekly-schedule modes are persisted and restored from NVS.
  * Sensor errors apply the configured output-on-error state temporarily; normal
  * control resumes in the selected mode when valid readings return. Since this
@@ -31,14 +33,13 @@
  * device clock before enabling a schedule in the SUPLA app.
  */
 struct thermostat_channel_config {
-    thermometer_t *thermometer; /**< Main physical thermometer, borrowed by the channel. */
-    thermometer_t *aux_thermometer; /**< Optional auxiliary physical thermometer, borrowed. */
+    supla_channel_t *thermometer_channel;     /**< Main generic SUPLA thermometer channel. */
+    supla_channel_t *aux_thermometer_channel; /**< Optional generic auxiliary thermometer channel. */
     thermometer_t *fallback_thermometer; /**< Optional borrowed fallback for the main sensor. */
-    relay_t *relay; /**< Heating relay, borrowed by the channel. */
-    supla_channel_t *thermometer_channel; /**< Main SUPLA thermometer channel for HVAC config. */
-    supla_channel_t *aux_thermometer_channel; /**< Optional auxiliary SUPLA channel for HVAC config. */
+    relay_t       *relay;                /**< Heating relay, borrowed by the channel. */
     unsigned char aux_thermometer_type; /**< SUPLA AuxThermometerType; required with the channel. */
-    struct hvac_controller_options controller_options; /**< Controller options; zero bounds select 0-40 C and zero hysteresis selects 0.5 C. */
+    struct hvac_controller_options
+        controller_options; /**< Controller options; zero bounds select 0-40 C and zero hysteresis selects 0.5 C. */
     float setpoint_c; /**< Initial heating setpoint in degrees Celsius; must be within the configured range. */
     uint32_t poll_interval_ms; /**< Poll interval in milliseconds; 0 selects 10 seconds. */
 };
@@ -58,7 +59,7 @@ supla_channel_t *supla_thermostat_channel_create(const struct thermostat_channel
  * @param channel Thermostat channel to delete.
  * @return Result from supla_channel_free, or ESP_ERR_INVALID_ARG if channel is NULL.
  */
-int              supla_thermostat_channel_delete(supla_channel_t *channel);
+int supla_thermostat_channel_delete(supla_channel_t *channel);
 
 /**
  * @brief Set the thermostat's manual heating setpoint.
@@ -71,7 +72,7 @@ int              supla_thermostat_channel_delete(supla_channel_t *channel);
  * @return ESP_OK on success, or an ESP-IDF error code if the channel or value
  *         is invalid or the update fails.
  */
-int              supla_thermostat_channel_set_setpoint(supla_channel_t *channel, float setpoint_c);
+int supla_thermostat_channel_set_setpoint(supla_channel_t *channel, float setpoint_c);
 
 /**
  * @brief Enable or disable manual heating.
@@ -83,6 +84,6 @@ int              supla_thermostat_channel_set_setpoint(supla_channel_t *channel,
  * @return ESP_OK on success, or an ESP-IDF error code if the channel is invalid
  *         or the update fails.
  */
-int              supla_thermostat_channel_set_enabled(supla_channel_t *channel, bool enabled);
+int supla_thermostat_channel_set_enabled(supla_channel_t *channel, bool enabled);
 
 #endif /* SUPLA_THERMOSTAT_CHANNEL_H_ */

@@ -220,8 +220,6 @@ esp_err_t board_supla_init(supla_dev_t *dev)
             supla_channel_t *link_channel = NULL;
             supla_channel_t *main_thermometer = local_temp_channel;
             supla_channel_t *aux_thermometer = NULL;
-            thermometer_t *thermometer = &local_thermometer.thermometer;
-            thermometer_t *aux_thermometer_device = NULL;
             thermometer_t *fallback_thermometer = NULL;
 
             setting_t *link_setting = channel_setting(i, LINK_SETTING_ID);
@@ -251,14 +249,10 @@ esp_err_t board_supla_init(supla_dev_t *dev)
                 }
                 main_thermometer = link_channel;
                 aux_thermometer = local_temp_channel;
-                thermometer = &link_thermometers[i].thermometer;
-                aux_thermometer_device = &local_thermometer.thermometer;
                 fallback_thermometer = &local_thermometer.thermometer;
             }
 
             struct thermostat_channel_config thermostat_conf = {
-                .thermometer = thermometer,
-                .aux_thermometer = aux_thermometer_device,
                 .fallback_thermometer = fallback_thermometer,
                 .relay = &board_relays[i],
                 .thermometer_channel = main_thermometer,
