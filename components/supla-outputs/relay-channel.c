@@ -11,7 +11,7 @@
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <esp-supla.h>
-#include <driver/gpio.h>
+#include <relay.h>
 
 static const char *TAG = "RELAY-CH";
 
@@ -24,7 +24,7 @@ struct relay_nvs_state {
 };
 
 struct relay_channel_data {
-    gpio_num_t             gpio;
+    relay_t               *relay;
     esp_timer_handle_t     timer;
     uint32_t               mseconds_left;
     struct relay_nvs_state nvs_state;
@@ -92,10 +92,23 @@ static int supla_srv_relay_config(supla_channel_t *ch, TSD_ChannelConfig *config
 
 static int supla_relay_channel_set(supla_channel_t *ch, TSD_SuplaChannelNewValue *new_value)
 {
-    TRelayChannel_Value       *relay_val = (TRelayChannel_Value *)new_value->value;
+    TRelayChannel_Value       *relay_val;
     TTimerState_ExtendedValue  timer_state = {};
-    const int                  ch_num = supla_channel_get_assigned_number(ch);
-    struct relay_channel_data *data = supla_channel_get_data(ch);
+    int                        ch_num;
+    struct relay_channel_data *data;
+    int                        rc;
+
+    if (!ch || !new_value)
+        return ESP_ERR_INVALID_ARG;
+    data = supla_channel_get_data(ch);
+    if (!data)
+        return ESP_ERR_INVALID_ARG;
+    relay_val = (TRelayChannel_Value *)new_value->value;
+    ch_num = supla_channel_get_assigned_number(ch);
+
+    rc = relay_set_state(data->relay, relay_val->hi != 0);
+    if (rc != ESP_OK)
+        return rc;
 
     esp_timer_stop(data->timer);
     data->mseconds_left = relay_val->hi ? (new_value->DurationMS) : 0;
@@ -105,7 +118,6 @@ static int supla_relay_channel_set(supla_channel_t *ch, TSD_SuplaChannelNewValue
         supla_channel_set_timer_state_extvalue(ch, &timer_state);
     }
 
-    gpio_set_level(data->gpio, relay_val->hi);
     if (data->mseconds_left) {
         ESP_LOGI(TAG, "ch[%d] set %s for %" PRIu32 "ms", ch_num, relay_val->hi ? "ON" : "OFF",
                  data->mseconds_left);
@@ -133,29 +145,22 @@ static void countdown_timer_event(void *ch)
 
 supla_channel_t *supla_relay_channel_create(const struct relay_channel_config *config)
 {
-    const supla_channel_config_t supla_channel_config = {
-        .type = SUPLA_CHANNELTYPE_RELAY,
-        .supported_functions = config->supported_functions,
-        .default_function = config->default_function,
-        .default_caption = "RELAY",
-        .flags = SUPLA_CHANNEL_FLAG_CHANNELSTATE | SUPLA_CHANNEL_FLAG_COUNTDOWN_TIMER_SUPPORTED,
-        .on_channel_init = supla_relay_channel_init,
-        .on_set_value = supla_relay_channel_set,
-        .on_config_recv = supla_srv_relay_config
-    };
-
-    const gpio_config_t gpio_conf = {
-        .pin_bit_mask = (1ULL << config->gpio),
-        .mode = GPIO_MODE_OUTPUT,
-        .intr_type = GPIO_INTR_DISABLE //
-    };
-
+    supla_channel_config_t supla_channel_config;
     esp_timer_create_args_t timer_args = {
         .name = "relay-off",
         .dispatch_method = ESP_TIMER_TASK,
         .callback = countdown_timer_event,
     };
     struct relay_channel_data *data;
+    supla_channel_t          *ch;
+    esp_err_t                 rc;
+
+    if (!config)
+        return NULL;
+    if (!config->relay) {
+        ESP_LOGE(TAG, "Relay channel requires an initialized relay instance");
+        return NULL;
+    }
 
     if ((config->supported_functions | RELAY_CH_SUPPORTED_FUNC_BITS) !=
         RELAY_CH_SUPPORTED_FUNC_BITS) {
@@ -178,7 +183,18 @@ supla_channel_t *supla_relay_channel_create(const struct relay_channel_config *c
         return NULL;
     }
 
-    supla_channel_t *ch = supla_channel_create(&supla_channel_config);
+    supla_channel_config = (supla_channel_config_t){
+        .type = SUPLA_CHANNELTYPE_RELAY,
+        .supported_functions = config->supported_functions,
+        .default_function = config->default_function,
+        .default_caption = "RELAY",
+        .flags = SUPLA_CHANNEL_FLAG_CHANNELSTATE | SUPLA_CHANNEL_FLAG_COUNTDOWN_TIMER_SUPPORTED,
+        .on_channel_init = supla_relay_channel_init,
+        .on_set_value = supla_relay_channel_set,
+        .on_config_recv = supla_srv_relay_config,
+    };
+
+    ch = supla_channel_create(&supla_channel_config);
     if (!ch)
         return NULL;
 
@@ -189,23 +205,39 @@ supla_channel_t *supla_relay_channel_create(const struct relay_channel_config *c
     }
 
     supla_channel_set_data(ch, data);
-    data->gpio = config->gpio;
-
-    gpio_config(&gpio_conf);
-
-#ifndef CONFIG_IDF_TARGET_ESP8266
-    gpio_set_direction(data->gpio, GPIO_MODE_INPUT_OUTPUT);
-#endif
-    gpio_set_level(data->gpio, 0);
+    bool relay_state;
+    rc = relay_get_state(config->relay, &relay_state);
+    if (rc != ESP_OK) {
+        ESP_LOGE(TAG, "Configured relay is not initialized or cannot be read: %s",
+                 esp_err_to_name(rc));
+        free(data);
+        supla_channel_free(ch);
+        return NULL;
+    }
+    data->relay = config->relay;
 
     timer_args.arg = ch;
-    esp_timer_create(&timer_args, &data->timer);
+    rc = esp_timer_create(&timer_args, &data->timer);
+    if (rc != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to create relay timer: %s", esp_err_to_name(rc));
+        free(data);
+        supla_channel_free(ch);
+        return NULL;
+    }
     return ch;
 }
 
 int supla_relay_channel_delete(supla_channel_t *ch)
 {
-    struct relay_channel_data *data = supla_channel_get_data(ch);
+    struct relay_channel_data *data;
+    if (!ch)
+        return ESP_ERR_INVALID_ARG;
+
+    data = supla_channel_get_data(ch);
+    if (!data)
+        return supla_channel_free(ch);
+
+    esp_timer_stop(data->timer);
     esp_timer_delete(data->timer);
     free(data);
     return supla_channel_free(ch);
@@ -213,15 +245,32 @@ int supla_relay_channel_delete(supla_channel_t *ch)
 
 int supla_relay_channel_get_state(supla_channel_t *ch)
 {
-    struct relay_channel_data *data = supla_channel_get_data(ch);
-    return gpio_get_level(data->gpio);
+    struct relay_channel_data *data;
+    bool                       is_on;
+    int                        rc;
+
+    if (!ch)
+        return -1;
+    data = supla_channel_get_data(ch);
+    if (!data)
+        return -1;
+
+    rc = relay_get_state(data->relay, &is_on);
+    return rc == ESP_OK ? (is_on ? 1 : 0) : -1;
 }
 
 int supla_relay_channel_set_local(supla_channel_t *ch, TRelayChannel_Value *relay_value)
 {
     int                        active_function;
-    struct relay_channel_data *data = supla_channel_get_data(ch);
+    struct relay_channel_data *data;
     TSD_SuplaChannelNewValue   new_value = {};
+
+    if (!ch || !relay_value)
+        return ESP_ERR_INVALID_ARG;
+    data = supla_channel_get_data(ch);
+    if (!data)
+        return ESP_ERR_INVALID_ARG;
+
     supla_channel_get_active_function(ch, &active_function);
 
     memcpy(&new_value.value, relay_value, sizeof(TRelayChannel_Value));

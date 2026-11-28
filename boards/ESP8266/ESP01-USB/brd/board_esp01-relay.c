@@ -14,6 +14,7 @@
 #include <generic-input.h>
 #include <dht-sensor.h>
 #include <relay-channel.h>
+#include <relay-gpio.h>
 
 #ifdef CONFIG_BSP_ESP01_USB
 
@@ -28,6 +29,11 @@ static bsp_t brd_esp01_usb = { .id = "ESP-01 USB RELAY",
 bsp_t *const bsp = &brd_esp01_usb;
 
 static supla_channel_t *relay_channel;
+static relay_t relay;
+static relay_gpio_config_t relay_gpio_conf = {
+    .gpio_num = GPIO_NUM_2,
+    .active_high = true,
+};
 
 static void button_cb(button_t *btn, button_state_t state)
 {
@@ -55,13 +61,13 @@ static button_t btn = { .gpio = GPIO_NUM_0, .callback = button_cb };
 
 esp_err_t board_early_init(void)
 {
-    return ESP_OK;
+    return relay_gpio_init(&relay, &relay_gpio_conf);
 }
 
 esp_err_t board_supla_init(supla_dev_t *dev)
 {
     struct relay_channel_config relay_channel_conf = {
-        .gpio = GPIO_NUM_2,
+        .relay = &relay,
         .default_function = SUPLA_CHANNELFNC_POWERSWITCH,
         .supported_functions = RELAY_CH_SUPPORTED_FUNC_BITS
     };

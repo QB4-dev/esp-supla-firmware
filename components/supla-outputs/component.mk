@@ -13,3 +13,4 @@ COMPONENT_SRCFILES := $(wildcard *.c)
 endif
 
 COMPONENT_ADD_INCLUDEDIRS := include
+COMPONENT_DEPENDS += basic

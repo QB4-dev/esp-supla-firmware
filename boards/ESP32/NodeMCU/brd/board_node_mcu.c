@@ -14,6 +14,7 @@
 #include <button.h>
 #include <binary-sensor.h>
 #include <relay-channel.h>
+#include <relay-gpio.h>
 
 #ifdef CONFIG_BSP_ESP32
 
@@ -29,6 +30,11 @@ static supla_channel_t *input1_channel;
 // static supla_channel_t *input2_channel;
 static supla_channel_t *relay_channel;
 static supla_dev_t     *supla_dev;
+static relay_t relay;
+static relay_gpio_config_t relay_gpio_conf = {
+    .gpio_num = GPIO_NUM_2,
+    .active_high = true,
+};
 
 static void button_cb(button_t *btn, button_state_t state)
 {
@@ -54,14 +60,14 @@ static button_t btn = { .gpio = GPIO_NUM_0, .callback = button_cb };
 
 esp_err_t board_early_init(void)
 {
-    return ESP_OK;
+    return relay_gpio_init(&relay, &relay_gpio_conf);
 }
 
 esp_err_t board_supla_init(supla_dev_t *dev)
 {
 
     struct relay_channel_config relay_channel_conf = {
-        .gpio = GPIO_NUM_2,
+        .relay = &relay,
         .default_function = SUPLA_CHANNELFNC_POWERSWITCH,
         .supported_functions = SUPLA_BIT_FUNC_POWERSWITCH | SUPLA_BIT_FUNC_LIGHTSWITCH | SUPLA_BIT_FUNC_STAIRCASETIMER
     };

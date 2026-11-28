@@ -8,7 +8,7 @@
 #define _SUPLA_RELAY_CHANNEL_H_
 
 #include <libsupla/channel.h>
-#include <driver/gpio.h>
+#include <relay.h>
 
 /**
  * @brief Bitmask of relay functions supported by this channel implementation.
@@ -19,12 +19,12 @@
      SUPLA_BIT_FUNC_POWERSWITCH | SUPLA_BIT_FUNC_LIGHTSWITCH | SUPLA_BIT_FUNC_STAIRCASETIMER)
 
 /**
- * @brief Configuration for a GPIO-based Supla relay channel.
+ * @brief Configuration for a Supla relay channel.
  */
 struct relay_channel_config {
-    gpio_num_t   gpio;                /**< GPIO used to drive relay state (0=OFF, 1=ON). */
+    relay_t *relay; /**< Initialized relay instance; the caller retains ownership. */
     unsigned int supported_functions; /**< Allowed SUPLA_BIT_FUNC_* function flags. */
-    int          default_function;    /**< Default SUPLA_CHANNELFNC_* active function. */
+    int default_function; /**< Default SUPLA_CHANNELFNC_* active function. */
 };
 
 /**
@@ -36,7 +36,9 @@ struct relay_channel_config {
 supla_channel_t *supla_relay_channel_create(const struct relay_channel_config *conf);
 
 /**
- * @brief Destroy a relay channel instance and free associated resources.
+ * @brief Destroy a relay channel instance and release owned resources.
+ *
+ * The configured relay remains initialized and owned by the caller.
  *
  * @param ch Channel instance to delete.
  * @return Result from supla_channel_free.
@@ -44,10 +46,10 @@ supla_channel_t *supla_relay_channel_create(const struct relay_channel_config *c
 int supla_relay_channel_delete(supla_channel_t *ch);
 
 /**
- * @brief Get current relay GPIO state.
+ * @brief Get the current relay state.
  *
  * @param ch Channel instance.
- * @return Current GPIO level (0 or 1).
+ * @return 1 if on, 0 if off, or -1 if the channel/backend cannot be read.
  */
 int supla_relay_channel_get_state(supla_channel_t *ch);
 

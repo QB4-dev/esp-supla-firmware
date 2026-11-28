@@ -13,11 +13,20 @@
 #include <dht-sensor.h>
 #include <link-thermometer.h>
 #include <thermostat-channel.h>
-#include <relay.h>
+#include <relay-gpio.h>
 
 static const char *TAG = "BSP";
 
 #define CHANNELS_COUNT 6
+static relay_t board_relays[CHANNELS_COUNT];
+static relay_gpio_config_t board_relay_gpio_configs[CHANNELS_COUNT] = {
+    { .gpio_num = GPIO_NUM_1, .active_high = true },
+    { .gpio_num = GPIO_NUM_2, .active_high = true },
+    { .gpio_num = GPIO_NUM_41, .active_high = true },
+    { .gpio_num = GPIO_NUM_42, .active_high = true },
+    { .gpio_num = GPIO_NUM_45, .active_high = true },
+    { .gpio_num = GPIO_NUM_46, .active_high = true },
+};
 
 #ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
 
@@ -80,7 +89,7 @@ static const char *const channel_group_ids[CHANNELS_COUNT] = {
 struct thermostat_channel_user_ctx {
     supla_channel_t *local_thermometer;
     supla_channel_t *link_thermometer;
-    relay_handle_t   relay;
+    relay_t         *relay;
 };
 
 static supla_channel_t *local_temp_channel;
@@ -190,9 +199,21 @@ static button_t btn = { .gpio = GPIO_NUM_0, .callback = button_cb };
 
 esp_err_t board_early_init(void)
 {
+    esp_err_t rc;
+
     ESP_ERROR_CHECK(button_init(&btn));
     settings_nvs_read(bsp->settings_pack);
     settings_pack_print(bsp->settings_pack);
+    for (int i = 0; i < CHANNELS_COUNT; i++) {
+        rc = relay_gpio_init(&board_relays[i], &board_relay_gpio_configs[i]);
+        if (rc != ESP_OK) {
+            while (i > 0) {
+                i--;
+                relay_deinit(&board_relays[i]);
+            }
+            return rc;
+        }
+    }
 #ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
     for (int i = 0; i < CHANNELS_COUNT; i++) {
         thermometer_captions[i][sizeof(thermometer_captions[i]) - 1] = '\0';
@@ -204,9 +225,6 @@ esp_err_t board_early_init(void)
 
 esp_err_t board_supla_init(supla_dev_t *dev)
 {
-    static const gpio_num_t relay_gpios[CHANNELS_COUNT] = {
-        GPIO_NUM_1, GPIO_NUM_2, GPIO_NUM_41, GPIO_NUM_42, GPIO_NUM_45, GPIO_NUM_46,
-    };
     struct status_led_rgb_config led_conf = {
         .gpio = GPIO_NUM_38,
         .type = LED_MODEL_WS2812,
@@ -250,21 +268,12 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     for (int i = 0; i < CHANNELS_COUNT; i++) {
 #ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
         if (channel_uses_thermostat(i)) {
-            struct relay_config relay_conf = {
-                .gpio_num = relay_gpios[i],
-                .active_high = true,
-            };
             struct thermostat_channel_user_ctx *user_ctx = &thermostat_channel_user_ctx[i];
             supla_channel_t *link_channel = NULL;
             supla_channel_t *main_thermometer = local_temp_channel;
             supla_channel_t *aux_thermometer = NULL;
-
             user_ctx->local_thermometer = local_temp_channel;
-            user_ctx->relay = relay_create(&relay_conf);
-            if (!user_ctx->relay) {
-                ESP_LOGE(TAG, "Failed to create thermostat relay %d", i + 1);
-                return ESP_ERR_NO_MEM;
-            }
+            user_ctx->relay = &board_relays[i];
 
             setting_t *link_setting = channel_setting(i, LINK_SETTING_ID);
             if (link_setting && link_setting->text.val && link_setting->text.val[0]) {
@@ -279,8 +288,6 @@ esp_err_t board_supla_init(supla_dev_t *dev)
                 link_channel = link_thermometer_create(&link_conf);
                 if (!link_channel) {
                     ESP_LOGE(TAG, "Failed to create link thermometer for channel %d", i + 1);
-                    relay_delete(user_ctx->relay);
-                    user_ctx->relay = NULL;
                     return ESP_ERR_NO_MEM;
                 }
                 user_ctx->link_thermometer = link_channel;
@@ -310,9 +317,7 @@ esp_err_t board_supla_init(supla_dev_t *dev)
                 ESP_LOGE(TAG, "Failed to create thermostat channel %d", i + 1);
                 if (link_channel)
                     link_thermometer_delete(link_channel);
-                relay_delete(user_ctx->relay);
                 user_ctx->link_thermometer = NULL;
-                user_ctx->relay = NULL;
                 return ESP_ERR_NO_MEM;
             }
 
@@ -321,23 +326,19 @@ esp_err_t board_supla_init(supla_dev_t *dev)
                 ESP_LOGE(TAG, "Failed to add link thermometer for channel %d", i + 1);
                 supla_thermostat_channel_delete(thermostat_channel);
                 link_thermometer_delete(link_channel);
-                relay_delete(user_ctx->relay);
                 user_ctx->link_thermometer = NULL;
-                user_ctx->relay = NULL;
                 return ESP_FAIL;
             }
             if (supla_dev_add_channel(dev, thermostat_channel) != SUPLA_RESULT_TRUE) {
                 ESP_LOGE(TAG, "Failed to add thermostat channel %d", i + 1);
                 supla_thermostat_channel_delete(thermostat_channel);
-                relay_delete(user_ctx->relay);
-                user_ctx->relay = NULL;
                 return ESP_FAIL;
             }
             continue;
         }
 #endif
         struct relay_channel_config channel_conf = relay_channel_conf;
-        channel_conf.gpio = relay_gpios[i];
+        channel_conf.relay = &board_relays[i];
 
         supla_channel_t *relay_channel = supla_relay_channel_create(&channel_conf);
         if (!relay_channel) {

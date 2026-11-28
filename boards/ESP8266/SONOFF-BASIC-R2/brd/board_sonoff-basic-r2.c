@@ -13,6 +13,7 @@
 #include <button.h>
 #include <status-led.h>
 #include <relay-channel.h>
+#include <relay-gpio.h>
 
 #ifdef CONFIG_BSP_SONOFF_BASICR2_v1_3
 
@@ -42,6 +43,11 @@ bsp_t *const bsp = &brd_sonoff_basic_r2;
 
 static supla_status_led_t *status_led;
 static supla_channel_t    *relay_channel;
+static relay_t relay;
+static relay_gpio_config_t relay_gpio_conf = {
+    .gpio_num = GPIO_NUM_12,
+    .active_high = true,
+};
 
 static void button_cb(button_t *btn, button_state_t state)
 {
@@ -68,7 +74,7 @@ static void button_cb(button_t *btn, button_state_t state)
 esp_err_t board_early_init(void)
 {
     settings_nvs_read(bsp->settings_pack);
-    return ESP_OK;
+    return relay_gpio_init(&relay, &relay_gpio_conf);
 }
 
 esp_err_t board_supla_init(supla_dev_t *dev)
@@ -83,7 +89,7 @@ esp_err_t board_supla_init(supla_dev_t *dev)
         .online_set = led_setting ? led_setting->boolean.val : false //
     };
     struct relay_channel_config relay_channel_conf = {
-        .gpio = GPIO_NUM_12,
+        .relay = &relay,
         .default_function = SUPLA_CHANNELFNC_POWERSWITCH,
         .supported_functions = RELAY_CH_SUPPORTED_FUNC_BITS
     };

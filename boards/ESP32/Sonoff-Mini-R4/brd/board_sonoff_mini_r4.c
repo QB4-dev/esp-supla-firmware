@@ -8,6 +8,7 @@
 #include <status-led.h>
 #include <generic-input.h>
 #include <relay-channel.h>
+#include <relay-gpio.h>
 #ifdef CONFIG_BSP_SONOFF_MINI_R4
 
 #define LED_SETTINGS_GR "LED"
@@ -37,6 +38,11 @@ bsp_t *const bsp = &brd_sonoff_mini_r4;
 static supla_status_led_t *status_led;
 static supla_channel_t    *sw_channel;
 static supla_channel_t    *relay_channel;
+static relay_t relay;
+static relay_gpio_config_t relay_gpio_conf = {
+    .gpio_num = GPIO_NUM_26,
+    .active_high = true,
+};
 
 static void button_cb(button_t *btn, button_state_t state)
 {
@@ -87,7 +93,7 @@ static void switch_cb(gpio_num_t pin_num, input_event_t event, void *arg)
 esp_err_t board_early_init(void)
 {
     settings_nvs_read(bsp->settings_pack);
-    return ESP_OK;
+    return relay_gpio_init(&relay, &relay_gpio_conf);
 }
 
 esp_err_t board_supla_init(supla_dev_t *dev)
@@ -106,7 +112,7 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     status_led = supla_status_led_init(dev, &led_conf);
 
     struct relay_channel_config relay_channel_conf = {
-        .gpio = GPIO_NUM_26,
+        .relay = &relay,
         .default_function = SUPLA_CHANNELFNC_POWERSWITCH,
         .supported_functions = RELAY_CH_SUPPORTED_FUNC_BITS
     };

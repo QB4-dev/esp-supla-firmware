@@ -13,6 +13,7 @@
 #include <button.h>
 #include <generic-input.h>
 #include <relay-channel.h>
+#include <relay-gpio.h>
 
 #ifdef CONFIG_BSP_ESP12F_RELAY_X4_v1_2
 
@@ -31,6 +32,13 @@ static supla_channel_t *relay1_channel;
 static supla_channel_t *relay2_channel;
 static supla_channel_t *relay3_channel;
 static supla_channel_t *relay4_channel;
+static relay_t board_relays[4];
+static relay_gpio_config_t board_relay_gpio_configs[4] = {
+    { .gpio_num = GPIO_NUM_16, .active_high = true },
+    { .gpio_num = GPIO_NUM_14, .active_high = true },
+    { .gpio_num = GPIO_NUM_12, .active_high = true },
+    { .gpio_num = GPIO_NUM_13, .active_high = true },
+};
 
 static void button_cb(button_t *btn, button_state_t state)
 {
@@ -59,32 +67,44 @@ static button_t btn = {
 
 esp_err_t board_early_init(void)
 {
+    esp_err_t rc;
+
     button_init(&btn);
+    for (int i = 0; i < 4; i++) {
+        rc = relay_gpio_init(&board_relays[i], &board_relay_gpio_configs[i]);
+        if (rc != ESP_OK) {
+            while (i > 0) {
+                i--;
+                relay_deinit(&board_relays[i]);
+            }
+            return rc;
+        }
+    }
     return ESP_OK;
 }
 
 esp_err_t board_supla_init(supla_dev_t *dev)
 {
     struct relay_channel_config relay1_channel_conf = {
-        .gpio = GPIO_NUM_16,
+        .relay = &board_relays[0],
         .default_function = SUPLA_CHANNELFNC_POWERSWITCH,
         .supported_functions = RELAY_CH_SUPPORTED_FUNC_BITS,
     };
 
     struct relay_channel_config relay2_channel_conf = {
-        .gpio = GPIO_NUM_14,
+        .relay = &board_relays[1],
         .default_function = SUPLA_CHANNELFNC_POWERSWITCH,
         .supported_functions = RELAY_CH_SUPPORTED_FUNC_BITS,
     };
 
     struct relay_channel_config relay3_channel_conf = {
-        .gpio = GPIO_NUM_12,
+        .relay = &board_relays[2],
         .default_function = SUPLA_CHANNELFNC_POWERSWITCH,
         .supported_functions = RELAY_CH_SUPPORTED_FUNC_BITS,
     };
 
     struct relay_channel_config relay4_channel_conf = {
-        .gpio = GPIO_NUM_13,
+        .relay = &board_relays[3],
         .default_function = SUPLA_CHANNELFNC_POWERSWITCH,
         .supported_functions = RELAY_CH_SUPPORTED_FUNC_BITS,
     };
