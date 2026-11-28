@@ -86,16 +86,9 @@ static const char *const channel_group_ids[CHANNELS_COUNT] = {
     "CH1", "CH2", "CH3", "CH4", "CH5", "CH6",
 };
 
-struct thermostat_channel_user_ctx {
-    supla_channel_t *local_thermometer_channel;
-    supla_channel_t *link_thermometer_channel;
-    relay_t         *relay;
-};
-
 static supla_channel_t *local_temp_channel;
 static thermometer_dht_t local_thermometer;
 static thermometer_link_t link_thermometers[CHANNELS_COUNT];
-static struct thermostat_channel_user_ctx thermostat_channel_user_ctx[CHANNELS_COUNT];
 
 static setting_t *channel_setting(int channel_index, const char *setting_id)
 {
@@ -106,57 +99,6 @@ static bool channel_uses_thermostat(int channel_index)
 {
     setting_t *mode = channel_setting(channel_index, MODE_SETTING_ID);
     return mode && mode->oneof.val == CHANNEL_MODE_THERMOSTAT;
-}
-
-static int read_temperature_c(void *ctx, float *temperature_c)
-{
-    struct thermostat_channel_user_ctx *user_ctx = ctx;
-
-    if (!user_ctx || !user_ctx->local_thermometer_channel || !temperature_c)
-        return ESP_ERR_INVALID_ARG;
-
-    if (user_ctx->link_thermometer_channel) {
-        esp_err_t link_rc = supla_thermometer_channel_get_local(
-            user_ctx->link_thermometer_channel, temperature_c, NULL);
-        if (link_rc == ESP_OK)
-            return ESP_OK;
-
-        float local_temperature;
-        esp_err_t local_rc = supla_thermometer_channel_get_local(
-            user_ctx->local_thermometer_channel, &local_temperature, NULL);
-        if (local_rc != ESP_OK) {
-            ESP_LOGW(TAG, "Linked thermometer unavailable (%s); local fallback failed (%s)",
-                     esp_err_to_name(link_rc), esp_err_to_name(local_rc));
-            return local_rc;
-        }
-
-        ESP_LOGW(TAG, "Linked thermometer unavailable (%s); using local DHT reading",
-                 esp_err_to_name(link_rc));
-        *temperature_c = local_temperature;
-        return ESP_OK;
-    }
-
-    return supla_thermometer_channel_get_local(
-        user_ctx->local_thermometer_channel, temperature_c, NULL);
-}
-
-static int read_aux_temperature_c(void *ctx, float *temperature_c)
-{
-    struct thermostat_channel_user_ctx *user_ctx = ctx;
-
-    if (!user_ctx || !user_ctx->local_thermometer_channel || !temperature_c)
-        return ESP_ERR_INVALID_ARG;
-    return supla_thermometer_channel_get_local(
-        user_ctx->local_thermometer_channel, temperature_c, NULL);
-}
-
-static int set_heating(void *ctx, bool enabled)
-{
-    struct thermostat_channel_user_ctx *user_ctx = ctx;
-
-    if (!user_ctx || !user_ctx->relay)
-        return ESP_ERR_INVALID_ARG;
-    return enabled ? relay_on(user_ctx->relay) : relay_off(user_ctx->relay);
 }
 
 #else
@@ -275,18 +217,21 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     for (int i = 0; i < CHANNELS_COUNT; i++) {
 #ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
         if (channel_uses_thermostat(i)) {
-            struct thermostat_channel_user_ctx *user_ctx = &thermostat_channel_user_ctx[i];
             supla_channel_t *link_channel = NULL;
             supla_channel_t *main_thermometer = local_temp_channel;
             supla_channel_t *aux_thermometer = NULL;
-            user_ctx->local_thermometer_channel = local_temp_channel;
-            user_ctx->relay = &board_relays[i];
+            thermometer_t *thermometer = &local_thermometer.thermometer;
+            thermometer_t *aux_thermometer_device = NULL;
+            thermometer_t *fallback_thermometer = NULL;
 
             setting_t *link_setting = channel_setting(i, LINK_SETTING_ID);
             if (link_setting && link_setting->text.val && link_setting->text.val[0]) {
                 setting_t *caption_setting = channel_setting(i, CAPTION_SETTING_ID);
-                esp_err_t link_err = thermometer_link_init(
-                    &link_thermometers[i], link_setting->text.val);
+                const struct thermometer_link_config link_config = {
+                    .url = link_setting->text.val,
+                    .poll_interval_ms = 10000,
+                };
+                esp_err_t link_err = thermometer_link_init(&link_thermometers[i], &link_config);
                 if (link_err != ESP_OK) {
                     ESP_LOGE(TAG, "Failed to initialize link thermometer for channel %d: %s",
                              i + 1, esp_err_to_name(link_err));
@@ -304,18 +249,18 @@ esp_err_t board_supla_init(supla_dev_t *dev)
                     thermometer_link_deinit(&link_thermometers[i]);
                     return ESP_ERR_NO_MEM;
                 }
-                user_ctx->link_thermometer_channel = link_channel;
                 main_thermometer = link_channel;
                 aux_thermometer = local_temp_channel;
+                thermometer = &link_thermometers[i].thermometer;
+                aux_thermometer_device = &local_thermometer.thermometer;
+                fallback_thermometer = &local_thermometer.thermometer;
             }
 
             struct thermostat_channel_config thermostat_conf = {
-                .hal = {
-                    .user_ctx = user_ctx,
-                    .read_temperature_c = read_temperature_c,
-                    .read_aux_temperature_c = read_aux_temperature_c,
-                    .set_heating = set_heating,
-                },
+                .thermometer = thermometer,
+                .aux_thermometer = aux_thermometer_device,
+                .fallback_thermometer = fallback_thermometer,
+                .relay = &board_relays[i],
                 .thermometer_channel = main_thermometer,
                 .aux_thermometer_channel = aux_thermometer,
                 .aux_thermometer_type =
@@ -333,7 +278,6 @@ esp_err_t board_supla_init(supla_dev_t *dev)
                     supla_thermometer_channel_delete(link_channel);
                     thermometer_link_deinit(&link_thermometers[i]);
                 }
-                user_ctx->link_thermometer_channel = NULL;
                 return ESP_ERR_NO_MEM;
             }
 
@@ -343,7 +287,6 @@ esp_err_t board_supla_init(supla_dev_t *dev)
                 supla_thermostat_channel_delete(thermostat_channel);
                 supla_thermometer_channel_delete(link_channel);
                 thermometer_link_deinit(&link_thermometers[i]);
-                user_ctx->link_thermometer_channel = NULL;
                 return ESP_FAIL;
             }
             if (supla_dev_add_channel(dev, thermostat_channel) != SUPLA_RESULT_TRUE) {

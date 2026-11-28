@@ -8,7 +8,11 @@
 #include <cJSON.h>
 #include <esp_http_client.h>
 #include <esp_log.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(CONFIG_MBEDTLS_CERTIFICATE_BUNDLE)
@@ -17,8 +21,19 @@
 
 #define HTTP_TIMEOUT_MS 10000
 #define MAX_RESPONSE_SIZE 1024
+#define DEFAULT_POLL_INTERVAL_MS 10000
+#define POLL_TASK_STACK_SIZE 8192
 
 static const char *TAG = "thermometer-link";
+
+struct thermometer_link_state {
+    TickType_t poll_interval;
+    TaskHandle_t poll_task;
+    SemaphoreHandle_t sample_mutex;
+    SemaphoreHandle_t task_stopped;
+    bool has_sample;
+    float temperature_c;
+};
 
 struct http_response {
     char body[MAX_RESPONSE_SIZE + 1];
@@ -109,10 +124,41 @@ static esp_err_t fetch_temperature(const char *url, float *temperature_c)
     return err;
 }
 
+static void thermometer_link_poll_task(void *arg)
+{
+    thermometer_link_t *link = arg;
+    struct thermometer_link_state *state = link->state;
+
+    for (;;) {
+        float temperature_c;
+        esp_err_t err = fetch_temperature(link->url, &temperature_c);
+        if (err != ESP_OK)
+            ESP_LOGW(TAG, "Thermometer request failed: %s", esp_err_to_name(err));
+
+        if (xSemaphoreTake(state->sample_mutex, portMAX_DELAY) != pdTRUE) {
+            ESP_LOGE(TAG, "Failed to lock link thermometer sample");
+        } else {
+            state->has_sample = err == ESP_OK;
+            if (state->has_sample)
+                state->temperature_c = temperature_c;
+            if (xSemaphoreGive(state->sample_mutex) != pdTRUE)
+                ESP_LOGE(TAG, "Failed to unlock link thermometer sample");
+        }
+
+        if (ulTaskNotifyTake(pdTRUE, state->poll_interval) != 0)
+            break;
+    }
+
+    if (xSemaphoreGive(state->task_stopped) != pdTRUE)
+        ESP_LOGE(TAG, "Failed to signal link thermometer task exit");
+    vTaskSuspend(NULL);
+}
+
 static esp_err_t thermometer_link_read_measurements(void *context, float *temperature_c,
                                                     float *humidity_percent)
 {
     thermometer_link_t *link = context;
+    struct thermometer_link_state *state;
 
     if (!link)
         return ESP_ERR_INVALID_ARG;
@@ -121,33 +167,86 @@ static esp_err_t thermometer_link_read_measurements(void *context, float *temper
     if (!temperature_c)
         return ESP_ERR_INVALID_ARG;
 
-    return fetch_temperature(link->url, temperature_c);
+    state = link->state;
+    if (!state || xSemaphoreTake(state->sample_mutex, portMAX_DELAY) != pdTRUE)
+        return ESP_FAIL;
+
+    esp_err_t err = state->has_sample ? ESP_OK : ESP_ERR_INVALID_STATE;
+    if (err == ESP_OK)
+        *temperature_c = state->temperature_c;
+    if (xSemaphoreGive(state->sample_mutex) != pdTRUE)
+        err = ESP_FAIL;
+    return err;
 }
 
 static const thermometer_backend_t thermometer_link_backend = {
     .read_measurements = thermometer_link_read_measurements,
 };
 
-esp_err_t thermometer_link_init(thermometer_link_t *link, const char *url)
+esp_err_t thermometer_link_init(thermometer_link_t *link,
+                                const struct thermometer_link_config *config)
 {
-    if (!link || !url || !url[0])
+    if (!link || !config || !config->url || !config->url[0])
         return ESP_ERR_INVALID_ARG;
 
     memset(link, 0, sizeof(*link));
-    link->url = url;
+    struct thermometer_link_state *state = calloc(1, sizeof(*state));
+    if (!state)
+        return ESP_ERR_NO_MEM;
+
+    state->sample_mutex = xSemaphoreCreateMutex();
+    state->task_stopped = xSemaphoreCreateBinary();
+    if (!state->sample_mutex || !state->task_stopped) {
+        if (state->task_stopped)
+            vSemaphoreDelete(state->task_stopped);
+        if (state->sample_mutex)
+            vSemaphoreDelete(state->sample_mutex);
+        free(state);
+        return ESP_ERR_NO_MEM;
+    }
+
+    uint32_t interval_ms = config->poll_interval_ms ? config->poll_interval_ms :
+                                                       DEFAULT_POLL_INTERVAL_MS;
+    state->poll_interval = pdMS_TO_TICKS(interval_ms);
+    if (state->poll_interval == 0)
+        state->poll_interval = 1;
+    link->url = config->url;
+    link->state = state;
+
     esp_err_t err = thermometer_init(&link->thermometer, &thermometer_link_backend, link);
-    if (err != ESP_OK)
+    if (err == ESP_OK &&
+        xTaskCreate(thermometer_link_poll_task, "thermometer-link", POLL_TASK_STACK_SIZE,
+                    link, tskIDLE_PRIORITY + 1, &state->poll_task) != pdPASS)
+        err = ESP_ERR_NO_MEM;
+    if (err != ESP_OK) {
+        if (link->thermometer.initialized)
+            thermometer_deinit(&link->thermometer);
+        vSemaphoreDelete(state->task_stopped);
+        vSemaphoreDelete(state->sample_mutex);
+        free(state);
         memset(link, 0, sizeof(*link));
+    }
     return err;
 }
 
 esp_err_t thermometer_link_deinit(thermometer_link_t *link)
 {
-    if (!link)
+    if (!link || !link->state || !link->thermometer.initialized)
         return ESP_ERR_INVALID_ARG;
 
+    struct thermometer_link_state *state = link->state;
+    xTaskNotifyGive(state->poll_task);
+    if (xSemaphoreTake(state->task_stopped, portMAX_DELAY) != pdTRUE)
+        return ESP_FAIL;
+    vTaskDelete(state->poll_task);
+
     esp_err_t err = thermometer_deinit(&link->thermometer);
-    if (err == ESP_OK)
-        memset(link, 0, sizeof(*link));
+    if (err != ESP_OK)
+        return err;
+
+    vSemaphoreDelete(state->task_stopped);
+    vSemaphoreDelete(state->sample_mutex);
+    free(state);
+    memset(link, 0, sizeof(*link));
     return err;
 }

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 
-#include "hvac-controller.h"
+#include "include/hvac-controller.h"
 #include <esp_timer.h>
 #include <math.h>
 #include <string.h>

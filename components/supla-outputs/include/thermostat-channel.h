@@ -10,43 +10,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <libsupla/channel.h>
-#include "hvac-controller.h"
-
-/**
- * @brief Hardware callbacks used by the thermostat channel.
- */
-struct thermostat_channel_hal {
-    void *user_ctx; /**< Context passed to the callbacks below. */
-
-    /**
-     * @brief Read the main room temperature.
-     *
-     * @param ctx User context from user_ctx.
-     * @param temperature_c Output pointer for the temperature in degrees Celsius.
-     * @return 0 on success, or a non-zero error code on failure.
-     */
-    int (*read_temperature_c)(void *ctx, float *temperature_c);
-
-    /**
-     * @brief Read the auxiliary temperature.
-     *
-     * Required when auxiliary control or auxiliary temperature limits are enabled.
-     *
-     * @param ctx User context from user_ctx.
-     * @param temperature_c Output pointer for the temperature in degrees Celsius.
-     * @return 0 on success, or a non-zero error code on failure.
-     */
-    int (*read_aux_temperature_c)(void *ctx, float *temperature_c);
-
-    /**
-     * @brief Set the heating output state.
-     *
-     * @param ctx User context from user_ctx.
-     * @param enabled true to enable heating, false to disable it.
-     * @return 0 on success, or a non-zero error code on failure.
-     */
-    int (*set_heating)(void *ctx, bool enabled);
-};
+#include <hvac-controller.h>
+#include <relay.h>
+#include <thermometer.h>
 
 /**
  * @brief Configuration for a heating-only SUPLA HVAC channel.
@@ -54,18 +20,27 @@ struct thermostat_channel_hal {
  * @note Add the main thermometer channel to the same SUPLA device before this
  * channel so its channel number can be used in the HVAC configuration.
  * Add the auxiliary thermometer before this channel as well, when configured.
+ * The thermometer, relay, and SUPLA channel objects are borrowed and must
+ * remain valid until the thermostat channel is deleted.
+ * Manual and weekly-schedule modes are persisted and restored from NVS.
+ * Sensor errors apply the configured output-on-error state temporarily; normal
+ * control resumes in the selected mode when valid readings return. Since this
+ * channel has only a heating relay, a cooling output-on-error selection turns
+ * the relay off.
  * Weekly schedules use the device's local time and timezone; configure the
  * device clock before enabling a schedule in the SUPLA app.
  */
 struct thermostat_channel_config {
-    struct thermostat_channel_hal hal; /**< Hardware callbacks and user context. */
-    supla_channel_t *thermometer_channel; /**< Main room thermometer channel. */
-    supla_channel_t *aux_thermometer_channel; /**< Optional auxiliary thermometer channel. */
-    uint8_t aux_thermometer_type; /**< SUPLA auxiliary thermometer type; required with the channel. */
+    thermometer_t *thermometer; /**< Main physical thermometer, borrowed by the channel. */
+    thermometer_t *aux_thermometer; /**< Optional auxiliary physical thermometer, borrowed. */
+    thermometer_t *fallback_thermometer; /**< Optional borrowed fallback for the main sensor. */
+    relay_t *relay; /**< Heating relay, borrowed by the channel. */
+    supla_channel_t *thermometer_channel; /**< Main SUPLA thermometer channel for HVAC config. */
+    supla_channel_t *aux_thermometer_channel; /**< Optional auxiliary SUPLA channel for HVAC config. */
+    unsigned char aux_thermometer_type; /**< SUPLA AuxThermometerType; required with the channel. */
     struct hvac_controller_options controller_options; /**< Controller options; zero bounds select 0-40 C and zero hysteresis selects 0.5 C. */
     float setpoint_c; /**< Initial heating setpoint in degrees Celsius; must be within the configured range. */
     uint32_t poll_interval_ms; /**< Poll interval in milliseconds; 0 selects 10 seconds. */
-    bool initially_enabled; /**< true to start heating enabled, false to start disabled. */
 };
 
 /**

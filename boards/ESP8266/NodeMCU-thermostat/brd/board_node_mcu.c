@@ -38,25 +38,42 @@ static supla_channel_config_t temp_channel_config = {
     .default_function = SUPLA_CHANNELFNC_THERMOMETER,
 };
 
-static int read_temperature_c(void *context, float *temperature_c)
+static esp_err_t read_temperature_c(void *context, float *temperature_c)
 {
-    // Read the temperature from the sensor
-    // For now, return a dummy value
+    if (!temperature_c)
+        return ESP_ERR_INVALID_ARG;
     *temperature_c = 25.0;
-    return 0;
-}
-static int set_heating(void *context, bool enabled)
-{
-    // Set the heating state
-    // For now, just log the state
-    ESP_LOGI(TAG, "Heating %s", enabled ? "enabled" : "disabled");
-    return 0;
+    return ESP_OK;
 }
 
-static struct thermostat_channel_hal thermostat_hal = {
-    .read_temperature_c = read_temperature_c,
-    .set_heating = set_heating,
+static const thermometer_backend_t room_thermometer_backend = {
+    .read_measurements = read_temperature_c,
 };
+
+static esp_err_t set_heater_state(void *context, bool enabled)
+{
+    if (!context)
+        return ESP_ERR_INVALID_ARG;
+    *(bool *)context = enabled;
+    ESP_LOGI(TAG, "Heating %s", enabled ? "enabled" : "disabled");
+    return ESP_OK;
+}
+
+static esp_err_t get_heater_state(void *context, bool *enabled)
+{
+    if (!context || !enabled)
+        return ESP_ERR_INVALID_ARG;
+    *enabled = *(bool *)context;
+    return ESP_OK;
+}
+
+static bool heater_enabled;
+static const relay_backend_t heater_relay_backend = {
+    .set_state = set_heater_state,
+    .get_state = get_heater_state,
+};
+static thermometer_t room_thermometer;
+static relay_t heater_relay;
 
 static void button_cb(button_t *btn, button_state_t state)
 {
@@ -95,10 +112,25 @@ esp_err_t board_supla_init(supla_dev_t *dev)
         .online_set = true //
     };
 
+    esp_err_t err = thermometer_init(&room_thermometer, &room_thermometer_backend, NULL);
+    if (err != ESP_OK)
+        return err;
+    err = relay_init(&heater_relay, &heater_relay_backend, &heater_enabled);
+    if (err != ESP_OK) {
+        thermometer_deinit(&room_thermometer);
+        return err;
+    }
+
     temp_channel = supla_channel_create(&temp_channel_config);
+    if (!temp_channel) {
+        relay_deinit(&heater_relay);
+        thermometer_deinit(&room_thermometer);
+        return ESP_ERR_NO_MEM;
+    }
 
     struct thermostat_channel_config hvac_channel_conf = {
-        .hal = thermostat_hal,
+        .thermometer = &room_thermometer,
+        .relay = &heater_relay,
         .thermometer_channel = temp_channel,
         .setpoint_c = 22.0,      // default setpoint in Celsius
         .controller_options = {.hysteresis_c = 0.5f},
@@ -107,9 +139,26 @@ esp_err_t board_supla_init(supla_dev_t *dev)
 
     status_led = supla_status_led_init(dev, &led_conf);
     hvac_channel = supla_thermostat_channel_create(&hvac_channel_conf);
+    if (!hvac_channel) {
+        supla_channel_free(temp_channel);
+        relay_deinit(&heater_relay);
+        thermometer_deinit(&room_thermometer);
+        return ESP_ERR_NO_MEM;
+    }
 
-    supla_dev_add_channel(dev, temp_channel);
-    supla_dev_add_channel(dev, hvac_channel);
+    if (supla_dev_add_channel(dev, temp_channel) != SUPLA_RESULT_TRUE) {
+        supla_thermostat_channel_delete(hvac_channel);
+        supla_channel_free(temp_channel);
+        relay_deinit(&heater_relay);
+        thermometer_deinit(&room_thermometer);
+        return ESP_FAIL;
+    }
+    if (supla_dev_add_channel(dev, hvac_channel) != SUPLA_RESULT_TRUE) {
+        supla_thermostat_channel_delete(hvac_channel);
+        relay_deinit(&heater_relay);
+        thermometer_deinit(&room_thermometer);
+        return ESP_FAIL;
+    }
     //supla_dev_enable_notifications(dev, 0x00);
 
     supla_dev = dev; //store pointer

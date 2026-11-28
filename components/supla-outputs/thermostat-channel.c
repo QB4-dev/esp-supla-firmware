@@ -5,7 +5,6 @@
  */
 
 #include "include/thermostat-channel.h"
-#include "include/hvac-controller.h"
 
 #include <esp-supla.h>
 #include <math.h>
@@ -78,11 +77,14 @@ struct thermostat_nvs_restore {
 };
 
 struct thermostat_channel_data {
-    struct thermostat_channel_hal hal;
+    thermometer_t                 *thermometer;
+    thermometer_t                 *aux_thermometer;
+    thermometer_t                 *fallback_thermometer;
+    relay_t                       *relay;
     struct hvac_controller        controller;
     supla_channel_t              *thermometer_channel;
     supla_channel_t              *aux_thermometer_channel;
-    uint8_t                       aux_thermometer_type;
+    unsigned char                 aux_thermometer_type;
     esp_timer_handle_t            timer;
     esp_timer_handle_t            countdown_timer;
     SemaphoreHandle_t             mutex;
@@ -113,6 +115,18 @@ static bool is_thermometer_channel(supla_channel_t *channel)
     default:
         return false;
     }
+}
+
+static bool is_initialized_thermometer(const thermometer_t *thermometer)
+{
+    return thermometer && thermometer->initialized && thermometer->backend &&
+           thermometer->backend->read_measurements;
+}
+
+static bool is_initialized_relay(const relay_t *relay)
+{
+    return relay && relay->initialized && relay->backend && relay->backend->set_state &&
+           relay->backend->get_state;
 }
 
 static int16_t temperature_to_protocol(float temperature_c)
@@ -427,22 +441,34 @@ static bool thermostat_nvs_state_is_valid(const struct thermostat_nvs_state *sta
 static int thermostat_read_temperature_c(void *context, float *temperature_c)
 {
     struct thermostat_channel_data *data = context;
-    return data->hal.read_temperature_c(data->hal.user_ctx, temperature_c);
+    int rc = thermometer_read(data->thermometer, temperature_c);
+    if (rc == ESP_OK || !data->fallback_thermometer)
+        return rc;
+
+    int fallback_rc = thermometer_read(data->fallback_thermometer, temperature_c);
+    if (fallback_rc == ESP_OK)
+        ESP_LOGW(TAG, "Main thermometer unavailable (%s); using fallback thermometer",
+                 esp_err_to_name(rc));
+    else
+        ESP_LOGE(TAG, "Main thermometer failed (%s); fallback failed (%s)",
+                 esp_err_to_name(rc), esp_err_to_name(fallback_rc));
+    return fallback_rc;
 }
 
 static int thermostat_read_aux_temperature_c(void *context, float *temperature_c)
 {
     struct thermostat_channel_data *data = context;
-    return data->hal.read_aux_temperature_c(data->hal.user_ctx, temperature_c);
+    if (!data->aux_thermometer)
+        return ESP_ERR_NOT_SUPPORTED;
+    return thermometer_read(data->aux_thermometer, temperature_c);
 }
 
 static int thermostat_set_output(void *context, enum hvac_controller_output output)
 {
     struct thermostat_channel_data *data = context;
 
-    if (output == HVAC_CONTROLLER_OUTPUT_COOLING)
-        return ESP_ERR_NOT_SUPPORTED;
-    return data->hal.set_heating(data->hal.user_ctx, output == HVAC_CONTROLLER_OUTPUT_HEATING);
+    return output == HVAC_CONTROLLER_OUTPUT_HEATING ? relay_on(data->relay) :
+                                                      relay_off(data->relay);
 }
 
 static int publish_thermometer_value(supla_channel_t *channel, float temperature_c)
@@ -472,16 +498,16 @@ static int update_channel_value(supla_channel_t *channel, struct thermostat_chan
     int        thermometer_value_rc = SUPLA_RESULT_TRUE;
     int        rc;
 
-    sensor_rc = data->hal.read_temperature_c(data->hal.user_ctx, &measured_temperature_c);
+    sensor_rc = thermostat_read_temperature_c(data, &measured_temperature_c);
     data->sensor_error = sensor_rc != 0 || !isfinite(measured_temperature_c);
     aux_sensor_required =
         data->controller.options.temperature_source ==
             HVAC_CONTROLLER_TEMPERATURE_SOURCE_AUXILIARY ||
         data->controller.options.aux_min_max_enabled;
     if (aux_sensor_required) {
-        aux_sensor_rc = data->hal.read_aux_temperature_c ?
-                            data->hal.read_aux_temperature_c(data->hal.user_ctx,
-                                                             &measured_aux_temperature_c) :
+        aux_sensor_rc = data->aux_thermometer ?
+                            thermometer_read(data->aux_thermometer,
+                                             &measured_aux_temperature_c) :
                             ESP_ERR_NOT_SUPPORTED;
         if (aux_sensor_rc != 0 || !isfinite(measured_aux_temperature_c))
             data->sensor_error = true;
@@ -1119,7 +1145,11 @@ supla_channel_t *supla_thermostat_channel_create(const struct thermostat_channel
     if (controller_options.supported_modes == 0)
         controller_options.supported_modes = HVAC_CONTROLLER_MODE_CAPABILITY_HEAT;
 
-    if (!config->hal.read_temperature_c || !config->hal.set_heating ||
+    if (!is_initialized_thermometer(config->thermometer) ||
+    (config->fallback_thermometer &&
+     (!is_initialized_thermometer(config->fallback_thermometer) ||
+      config->fallback_thermometer == config->thermometer)) ||
+    !is_initialized_relay(config->relay) ||
         !is_thermometer_channel(config->thermometer_channel) ||
         !isfinite(controller_options.min_setpoint_c) ||
         !isfinite(controller_options.max_setpoint_c) ||
@@ -1130,16 +1160,19 @@ supla_channel_t *supla_thermostat_channel_create(const struct thermostat_channel
         ((controller_options.temperature_source ==
               HVAC_CONTROLLER_TEMPERATURE_SOURCE_AUXILIARY ||
           controller_options.aux_min_max_enabled) &&
-         !config->aux_thermometer_channel) ||
+         (!config->aux_thermometer || !config->aux_thermometer_channel)) ||
         !thermostat_setpoint_is_valid(config->setpoint_c, controller_options.min_setpoint_c,
                                       controller_options.max_setpoint_c) ||
         (config->aux_thermometer_channel &&
-         (!is_thermometer_channel(config->aux_thermometer_channel) ||
+         (!is_initialized_thermometer(config->aux_thermometer) ||
+          !is_thermometer_channel(config->aux_thermometer_channel) ||
           config->aux_thermometer_channel == config->thermometer_channel ||
+          config->aux_thermometer == config->thermometer ||
           config->aux_thermometer_type == SUPLA_HVAC_AUX_THERMOMETER_TYPE_NOT_SET ||
           config->aux_thermometer_type > SUPLA_HVAC_AUX_THERMOMETER_TYPE_GENERIC_COOLER)) ||
         (!config->aux_thermometer_channel &&
-         config->aux_thermometer_type != SUPLA_HVAC_AUX_THERMOMETER_TYPE_NOT_SET) ||
+         (config->aux_thermometer ||
+          config->aux_thermometer_type != SUPLA_HVAC_AUX_THERMOMETER_TYPE_NOT_SET)) ||
         (controller_options.hysteresis_c != 0.0f &&
          (!isfinite(controller_options.hysteresis_c) ||
           controller_options.hysteresis_c <= 0.0f ||
@@ -1165,23 +1198,25 @@ supla_channel_t *supla_thermostat_channel_create(const struct thermostat_channel
         return NULL;
     }
 
+    data->thermometer = config->thermometer;
+    data->aux_thermometer = config->aux_thermometer;
+    data->fallback_thermometer = config->fallback_thermometer;
+    data->relay = config->relay;
     data->thermometer_channel = config->thermometer_channel;
     data->aux_thermometer_channel = config->aux_thermometer_channel;
     data->aux_thermometer_type = config->aux_thermometer_type;
-    data->hal = config->hal;
     data->nvs_state.version = THERMOSTAT_NVS_STATE_VERSION;
     data->nvs_state.manual_setpoint_c = config->setpoint_c;
-    data->nvs_state.manual_enabled = config->initially_enabled;
-    controller_config.mode = config->initially_enabled ? HVAC_CONTROLLER_MODE_HEAT :
-                                                         HVAC_CONTROLLER_MODE_OFF;
+    data->nvs_state.manual_enabled = false;
+    controller_config.mode = HVAC_CONTROLLER_MODE_OFF;
     controller_config.heating_setpoint_c = config->setpoint_c;
     controller_config.cooling_setpoint_c = config->setpoint_c;
     controller_config.options = controller_options;
     controller_hal.context = data;
     controller_hal.read_temperature_c = thermostat_read_temperature_c;
     controller_hal.set_output = thermostat_set_output;
-    controller_hal.read_aux_temperature_c =
-        config->hal.read_aux_temperature_c ? thermostat_read_aux_temperature_c : NULL;
+    controller_hal.read_aux_temperature_c = config->aux_thermometer ?
+                                                thermostat_read_aux_temperature_c : NULL;
 
     if (hvac_controller_init(&data->controller, &controller_hal, &controller_config) != 0) {
         ESP_LOGE(TAG, "Failed to initialize thermostat controller");
@@ -1191,7 +1226,6 @@ supla_channel_t *supla_thermostat_channel_create(const struct thermostat_channel
         return NULL;
     }
     data->nvs_state.manual_setpoint_c = config->setpoint_c;
-    data->nvs_state.manual_enabled = config->initially_enabled;
     data->nvs_state.version = THERMOSTAT_NVS_STATE_VERSION;
 
     supla_channel_set_data(channel, data);
