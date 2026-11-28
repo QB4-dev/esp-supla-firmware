@@ -10,6 +10,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <libsupla/channel.h>
+#include "hvac-controller.h"
 
 /**
  * Hardware callbacks used by the thermostat controller. Return 0 on success.
@@ -17,6 +18,7 @@
 struct thermostat_channel_hal {
     void *user_ctx;
     int (*read_temperature_c)(void *ctx, float *temperature_c);
+    int (*read_aux_temperature_c)(void *ctx, float *temperature_c);
     int (*set_heating)(void *ctx, bool enabled);
 };
 
@@ -26,18 +28,16 @@ struct thermostat_channel_hal {
  * The thermometer channel must be added to the same SUPLA device before this
  * channel so that its channel number can be sent in the HVAC configuration.
  * Weekly schedules use the device's local time and timezone; configure its
- * clock before enabling a schedule in the SUPLA app. A failed temperature read
- * forces the relay off.
+ * clock before enabling a schedule in the SUPLA app. Sensor errors use the
+ * controller's configured output-on-error policy, which defaults to OFF.
  */
 struct thermostat_channel_config {
     struct thermostat_channel_hal hal;
     supla_channel_t              *thermometer_channel;
     supla_channel_t              *aux_thermometer_channel;
     uint8_t                        aux_thermometer_type;
+    struct hvac_controller_options controller_options;
     float                         setpoint_c;
-    float                         min_setpoint_c; /**< Both bounds 0 selects the default 0-40 C range. */
-    float                         max_setpoint_c;
-    float    hysteresis_c;     /**< Degrees Celsius; 0 selects the controller default. */
     uint32_t poll_interval_ms; /**< Milliseconds; 0 selects a 10-second interval. */
     bool     initially_enabled;
 };

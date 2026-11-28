@@ -102,7 +102,7 @@ esp_err_t board_supla_init(supla_dev_t *dev)
         .hal = thermostat_hal,
         .thermometer_channel = temp_channel,
         .setpoint_c = 22.0,      // default setpoint in Celsius
-        .hysteresis_c = 0.5,     // default hysteresis in Celsius
+        .controller_options = {.hysteresis_c = 0.5f},
         .poll_interval_ms = 1000 // default poll interval in milliseconds
     };
 

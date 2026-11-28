@@ -134,6 +134,16 @@ static int read_temperature_c(void *ctx, float *temperature_c)
     return supla_channel_dht_get_local(user_ctx->local_thermometer, &humidity, temperature_c);
 }
 
+static int read_aux_temperature_c(void *ctx, float *temperature_c)
+{
+    struct thermostat_channel_user_ctx *user_ctx = ctx;
+    float humidity;
+
+    if (!user_ctx || !user_ctx->local_thermometer || !temperature_c)
+        return ESP_ERR_INVALID_ARG;
+    return supla_channel_dht_get_local(user_ctx->local_thermometer, &humidity, temperature_c);
+}
+
 static int set_heating(void *ctx, bool enabled)
 {
     struct thermostat_channel_user_ctx *user_ctx = ctx;
@@ -282,6 +292,7 @@ esp_err_t board_supla_init(supla_dev_t *dev)
                 .hal = {
                     .user_ctx = user_ctx,
                     .read_temperature_c = read_temperature_c,
+                    .read_aux_temperature_c = read_aux_temperature_c,
                     .set_heating = set_heating,
                 },
                 .thermometer_channel = main_thermometer,
@@ -290,7 +301,7 @@ esp_err_t board_supla_init(supla_dev_t *dev)
                     aux_thermometer ? SUPLA_HVAC_AUX_THERMOMETER_TYPE_DISABLED :
                                       SUPLA_HVAC_AUX_THERMOMETER_TYPE_NOT_SET,
                 .setpoint_c = 22.0f,
-                .hysteresis_c = 0.5f,
+                .controller_options = {.hysteresis_c = 0.5f},
                 .poll_interval_ms = 1000,
             };
             supla_channel_t *thermostat_channel =
