@@ -28,6 +28,7 @@ static setting_t   led_settings[] = { { .id = "ONLINE",
 
 #define CHANNELS_COUNT 6
 static relay_t             board_relays[CHANNELS_COUNT];
+static supla_channel_t    *board_relay_channels[CHANNELS_COUNT];
 static relay_gpio_config_t board_relay_gpio_configs[CHANNELS_COUNT] = {
     { .gpio_num = GPIO_NUM_1, .active_high = true },
     { .gpio_num = GPIO_NUM_2, .active_high = true },
@@ -41,17 +42,15 @@ static supla_channel_t  *local_temp_channel;
 static thermometer_dht_t local_thermometer;
 
 #ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+static supla_channel_t *board_thermostat_channels[CHANNELS_COUNT];
 
 #define THERMOMETERS_COUNT 6
-#define THERMOMETER_SETTINGS_ID "THERM"
-#define MODE_SETTING_ID "MODE"
+#define THERMOMETER_SETTINGS_ID "TH"
 #define CAPTION_SETTING_ID "CAPTION"
 #define LINK_SETTING_ID "LINK"
+#define MODE_SETTING_ID "MODE"
 
-enum channel_mode {
-    CHANNEL_MODE_RELAY,
-    CHANNEL_MODE_THERMOSTAT,
-};
+enum channel_mode { CHANNEL_MODE_RELAY, CHANNEL_MODE_THERMOSTAT };
 
 static char        thermometer_captions[THERMOMETERS_COUNT][64];
 static char        thermometer_links[THERMOMETERS_COUNT][256];
@@ -272,7 +271,8 @@ esp_err_t board_early_init(void)
 
     ESP_ERROR_CHECK(button_init(&btn));
     settings_nvs_read(bsp->settings_pack);
-    settings_pack_print(bsp->settings_pack);
+    //settings_pack_print(bsp->settings_pack);
+
     for (int i = 0; i < CHANNELS_COUNT; i++) {
         rc = relay_gpio_init(&board_relays[i], &board_relay_gpio_configs[i]);
         if (rc != ESP_OK) {
@@ -345,6 +345,7 @@ esp_err_t board_supla_init(supla_dev_t *dev)
                 supla_thermostat_channel_delete(thermostat_channel);
                 return ESP_FAIL;
             }
+            board_thermostat_channels[i] = thermostat_channel;
             continue;
         }
 #endif
@@ -361,6 +362,7 @@ esp_err_t board_supla_init(supla_dev_t *dev)
             supla_relay_channel_delete(relay_channel);
             return ESP_FAIL;
         }
+        board_relay_channels[i] = relay_channel;
     }
 
     ESP_LOGI(TAG, "board init completed OK");
@@ -369,7 +371,42 @@ esp_err_t board_supla_init(supla_dev_t *dev)
 
 esp_err_t board_on_config_mode_init(void)
 {
-    return ESP_OK;
+    esp_err_t result = ESP_OK;
+
+    for (int i = 0; i < CHANNELS_COUNT; i++) {
+        esp_err_t rc;
+#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+        /* Disable thermostat channel if it exists */
+        if (board_thermostat_channels[i]) {
+            rc = supla_thermostat_channel_set_enabled(board_thermostat_channels[i], false);
+            if (rc != ESP_OK)
+                ESP_LOGE(TAG, "Failed to disable thermostat channel %d: %s", i + 1,
+                         esp_err_to_name(rc));
+        } else
+#endif
+        /* Disable relay channel if it exists */
+        {
+            TRelayChannel_Value relay_value = {};
+            if (board_relay_channels[i])
+                rc = supla_relay_channel_set_local(board_relay_channels[i], &relay_value);
+            else
+                rc = ESP_ERR_INVALID_STATE;
+            if (rc != ESP_OK)
+                ESP_LOGE(TAG, "Failed to disable relay channel %d: %s", i + 1, esp_err_to_name(rc));
+        }
+
+        /* Force the relay output off regardless of the channel state */
+        esp_err_t relay_rc = relay_off(&board_relays[i]);
+        if (relay_rc != ESP_OK)
+            ESP_LOGE(TAG, "Failed to force output %d off: %s", i + 1, esp_err_to_name(relay_rc));
+
+        if (result == ESP_OK && rc != ESP_OK)
+            result = rc;
+        if (result == ESP_OK && relay_rc != ESP_OK)
+            result = relay_rc;
+    }
+
+    return result;
 }
 
 esp_err_t board_on_config_mode_exit(void)

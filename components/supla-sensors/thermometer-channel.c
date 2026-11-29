@@ -17,59 +17,63 @@
 static const char *TAG = "thermometer-channel";
 
 struct thermometer_channel_data {
-    thermometer_t *thermometer;
-    TickType_t poll_interval;
-    TaskHandle_t poll_task;
+    thermometer_t    *thermometer;
+    TickType_t        poll_interval;
+    TaskHandle_t      poll_task;
     SemaphoreHandle_t sample_mutex;
     SemaphoreHandle_t task_stopped;
-    bool include_humidity;
-    bool has_sample;
-    float temperature_c;
-    float humidity_percent;
+    bool              include_humidity;
+    bool              has_sample;
+    float             temperature_c;
+    float             humidity_percent;
 };
 
 static void thermometer_poll_task(void *arg)
 {
-    supla_channel_t *channel = arg;
+    supla_channel_t                 *channel = arg;
     struct thermometer_channel_data *data = supla_channel_get_data(channel);
+    int                              ch_id = supla_channel_get_assigned_number(channel);
 
     if (!data) {
-        ESP_LOGE(TAG, "Thermometer channel data is unavailable");
+        ESP_LOGE(TAG, "ch[%d]: thermometer channel data is unavailable", ch_id);
         vTaskDelete(NULL);
         return;
     }
 
     for (;;) {
-        float temperature_c;
-        float humidity_percent;
+        if (ch_id < 0)
+            ch_id = supla_channel_get_assigned_number(channel);
+
+        float     temperature_c;
+        float     humidity_percent;
         esp_err_t err = thermometer_read_measurements(
-            data->thermometer, &temperature_c,
-            data->include_humidity ? &humidity_percent : NULL);
+            data->thermometer, &temperature_c, data->include_humidity ? &humidity_percent : NULL);
 
         if (err != ESP_OK) {
-            ESP_LOGW(TAG, "Failed to read thermometer: %s", esp_err_to_name(err));
+            ESP_LOGW(TAG, "ch[%d]: failed to read thermometer: %s", ch_id, esp_err_to_name(err));
             if (xSemaphoreTake(data->sample_mutex, portMAX_DELAY) != pdTRUE) {
-                ESP_LOGE(TAG, "Failed to lock thermometer sample after read error");
+                ESP_LOGE(TAG, "ch[%d]: failed to lock thermometer sample after read error", ch_id);
             } else {
                 data->has_sample = false;
                 if (xSemaphoreGive(data->sample_mutex) != pdTRUE)
-                    ESP_LOGE(TAG, "Failed to unlock thermometer sample");
+                    ESP_LOGE(TAG, "ch[%d]: failed to unlock thermometer sample", ch_id);
             }
         } else if (xSemaphoreTake(data->sample_mutex, portMAX_DELAY) != pdTRUE) {
-            ESP_LOGE(TAG, "Failed to lock thermometer sample");
+            ESP_LOGE(TAG, "ch[%d]: failed to lock thermometer sample", ch_id);
         } else {
             data->temperature_c = temperature_c;
             if (data->include_humidity)
                 data->humidity_percent = humidity_percent;
             data->has_sample = true;
             if (xSemaphoreGive(data->sample_mutex) != pdTRUE) {
-                ESP_LOGE(TAG, "Failed to unlock thermometer sample");
+                ESP_LOGE(TAG, "ch[%d]: failed to unlock thermometer sample", ch_id);
             } else {
                 int result = data->include_humidity ?
-                    supla_channel_set_humidtemp_value(channel, humidity_percent, temperature_c) :
-                    supla_channel_set_double_value(channel, temperature_c);
+                                 supla_channel_set_humidtemp_value(channel, humidity_percent,
+                                                                   temperature_c) :
+                                 supla_channel_set_double_value(channel, temperature_c);
                 if (result != SUPLA_RESULT_TRUE)
-                    ESP_LOGE(TAG, "Failed to publish thermometer value: %d", result);
+                    ESP_LOGE(TAG, "ch[%d]: failed to publish thermometer value: %d", ch_id, result);
             }
         }
 
@@ -78,25 +82,23 @@ static void thermometer_poll_task(void *arg)
     }
 
     if (xSemaphoreGive(data->task_stopped) != pdTRUE)
-        ESP_LOGE(TAG, "Failed to signal thermometer polling task exit");
+        ESP_LOGE(TAG, "ch[%d]: failed to signal thermometer polling task exit", ch_id);
     vTaskSuspend(NULL);
 }
 
-supla_channel_t *supla_thermometer_channel_create(
-    const struct thermometer_channel_config *config)
+supla_channel_t *supla_thermometer_channel_create(const struct thermometer_channel_config *config)
 {
     if (!config || !config->thermometer || !config->thermometer->initialized ||
-        !config->thermometer->backend ||
-        !config->thermometer->backend->read_measurements)
+        !config->thermometer->backend || !config->thermometer->backend->read_measurements)
         return NULL;
 
     const supla_channel_config_t channel_config = {
         .type = config->include_humidity ? SUPLA_CHANNELTYPE_HUMIDITYANDTEMPSENSOR :
                                            SUPLA_CHANNELTYPE_THERMOMETER,
-        .supported_functions = config->include_humidity ?
-            SUPLA_CHANNELFNC_HUMIDITYANDTEMPERATURE : SUPLA_CHANNELFNC_THERMOMETER,
-        .default_function = config->include_humidity ?
-            SUPLA_CHANNELFNC_HUMIDITYANDTEMPERATURE : SUPLA_CHANNELFNC_THERMOMETER,
+        .supported_functions = config->include_humidity ? SUPLA_CHANNELFNC_HUMIDITYANDTEMPERATURE :
+                                                          SUPLA_CHANNELFNC_THERMOMETER,
+        .default_function = config->include_humidity ? SUPLA_CHANNELFNC_HUMIDITYANDTEMPERATURE :
+                                                       SUPLA_CHANNELFNC_THERMOMETER,
         .default_caption = config->default_caption,
         .flags = SUPLA_CHANNEL_FLAG_CHANNELSTATE,
         .sync_values_onchange = 1,
@@ -115,7 +117,7 @@ supla_channel_t *supla_thermometer_channel_create(
     data->thermometer = config->thermometer;
     data->include_humidity = config->include_humidity;
     uint32_t interval_ms = config->poll_interval_ms ? config->poll_interval_ms :
-                                                       DEFAULT_POLL_INTERVAL_MS;
+                                                      DEFAULT_POLL_INTERVAL_MS;
     data->poll_interval = pdMS_TO_TICKS(interval_ms);
     if (data->poll_interval == 0)
         data->poll_interval = 1;
@@ -128,8 +130,8 @@ supla_channel_t *supla_thermometer_channel_create(
     }
 
     supla_channel_set_data(channel, data);
-    if (xTaskCreate(thermometer_poll_task, "thermometer", POLL_TASK_STACK_SIZE,
-                    channel, tskIDLE_PRIORITY + 1, &data->poll_task) != pdPASS) {
+    if (xTaskCreate(thermometer_poll_task, "thermometer", POLL_TASK_STACK_SIZE, channel,
+                    tskIDLE_PRIORITY + 1, &data->poll_task) != pdPASS) {
         ESP_LOGE(TAG, "Failed to create thermometer polling task");
         supla_channel_set_data(channel, NULL);
         goto fail;
@@ -146,9 +148,8 @@ fail:
     return NULL;
 }
 
-esp_err_t supla_thermometer_channel_get_local(supla_channel_t *channel,
-                                               float *temperature_c,
-                                               float *humidity_percent)
+esp_err_t supla_thermometer_channel_get_local(supla_channel_t *channel, float *temperature_c,
+                                              float *humidity_percent)
 {
     if (!channel || (!temperature_c && !humidity_percent))
         return ESP_ERR_INVALID_ARG;
