@@ -15,7 +15,7 @@
 #include <thermometer.h>
 
 /**
- * @brief Configuration for a heating-only SUPLA HVAC channel.
+ * @brief Configuration for a SUPLA HVAC thermostat with heating or cooling.
  *
  * @note Add the main thermometer channel to the same SUPLA device before this
  * channel so its channel number can be used in the HVAC configuration.
@@ -26,9 +26,9 @@
  * channel is deleted.
  * Manual and weekly-schedule modes are persisted and restored from NVS.
  * Sensor errors apply the configured output-on-error state temporarily; normal
- * control resumes in the selected mode when valid readings return. Since this
- * channel has only a heating relay, a cooling output-on-error selection turns
- * the relay off.
+ * control resumes in the selected mode when valid readings return. The Cloud
+ * subfunction selects heating or cooling operation; both use the same relay
+ * and setpoint. Automatic HEAT_COOL operation is not supported.
  * Weekly schedules use the device's local time and timezone; configure the
  * device clock before enabling a schedule in the SUPLA app.
  */
@@ -36,16 +36,16 @@ struct thermostat_channel_config {
     supla_channel_t *thermometer_channel;     /**< Main generic SUPLA thermometer channel. */
     supla_channel_t *aux_thermometer_channel; /**< Optional generic auxiliary thermometer channel. */
     thermometer_t *fallback_thermometer; /**< Optional borrowed fallback for the main sensor. */
-    relay_t       *relay;                /**< Heating relay, borrowed by the channel. */
+    relay_t       *relay;                /**< Heating or cooling relay, borrowed by the channel. */
     unsigned char aux_thermometer_type; /**< SUPLA AuxThermometerType; required with the channel. */
     struct hvac_controller_options
         controller_options; /**< Controller options; zero bounds select 0-40 C and zero hysteresis selects 0.5 C. */
-    float setpoint_c; /**< Initial heating setpoint in degrees Celsius; must be within the configured range. */
+    float setpoint_c; /**< Initial setpoint in degrees Celsius; must be within the configured range. */
     uint32_t poll_interval_ms; /**< Poll interval in milliseconds; 0 selects 10 seconds. */
 };
 
 /**
- * @brief Create a heating-only SUPLA HVAC thermostat channel.
+ * @brief Create a SUPLA HVAC thermostat channel with selectable heat/cool subfunction.
  *
  * @param config Channel configuration; must not be NULL.
  * @return Created channel on success, or NULL if configuration is invalid or
@@ -62,12 +62,12 @@ supla_channel_t *supla_thermostat_channel_create(const struct thermostat_channel
 int supla_thermostat_channel_delete(supla_channel_t *channel);
 
 /**
- * @brief Set the thermostat's manual heating setpoint.
+ * @brief Set the thermostat's manual setpoint for its selected subfunction.
  *
  * This switches the thermostat to manual mode and disables its weekly schedule.
  *
  * @param channel Thermostat channel.
- * @param setpoint_c Heating setpoint in degrees Celsius; must be within the
+ * @param setpoint_c Setpoint in degrees Celsius; must be within the
  *                   configured setpoint range.
  * @return ESP_OK on success, or an ESP-IDF error code if the channel or value
  *         is invalid or the update fails.
@@ -75,12 +75,12 @@ int supla_thermostat_channel_delete(supla_channel_t *channel);
 int supla_thermostat_channel_set_setpoint(supla_channel_t *channel, float setpoint_c);
 
 /**
- * @brief Enable or disable manual heating.
+ * @brief Enable or disable manual thermostat operation.
  *
  * This switches the thermostat to manual mode and disables its weekly schedule.
  *
  * @param channel Thermostat channel.
- * @param enabled true to enable heating, false to disable it.
+ * @param enabled true to enable the selected subfunction, false to disable it.
  * @return ESP_OK on success, or an ESP-IDF error code if the channel is invalid
  *         or the update fails.
  */
