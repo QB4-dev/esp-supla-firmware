@@ -1199,7 +1199,8 @@ supla_channel_t *supla_thermostat_channel_create(const struct thermostat_channel
 {
     const supla_channel_config_t channel_config = {
         .type = SUPLA_CHANNELTYPE_HVAC,
-        .supported_functions = SUPLA_BIT_FUNC_HVAC_THERMOSTAT,
+        .supported_functions = SUPLA_BIT_FUNC_HVAC_THERMOSTAT |
+                               SUPLA_BIT_FUNC_HVAC_DOMESTIC_HOT_WATER,
         .default_function = SUPLA_CHANNELFNC_HVAC_THERMOSTAT,
         .flags = SUPLA_CHANNEL_FLAG_CHANNELSTATE | SUPLA_CHANNEL_FLAG_COUNTDOWN_TIMER_SUPPORTED,
         .on_channel_init = thermostat_channel_init,
