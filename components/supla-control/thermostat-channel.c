@@ -65,6 +65,7 @@ struct thermostat_channel_data {
     relay_t                    *relay;
     struct hvac_controller      controller;
     enum hvac_controller_mode   operation_mode;
+    supla_channel_t            *supla_channel;
     supla_channel_t            *thermometer_channel;
     supla_channel_t            *aux_thermometer_channel;
     unsigned char               aux_thermometer_type;
@@ -77,6 +78,11 @@ struct thermostat_channel_data {
     bool                        sensor_error;
     bool                        clock_error;
 };
+
+static int thermostat_channel_id(const struct thermostat_channel_data *data)
+{
+    return supla_channel_get_assigned_number(data->supla_channel);
+}
 
 static bool is_thermometer_channel(supla_channel_t *channel)
 {
@@ -123,7 +129,8 @@ static float temperature_from_protocol(int16_t temperature)
     return temperature / 100.0f;
 }
 
-static int thermostat_options_from_hvac_config(const TChannelConfig_HVAC      *hvac_config,
+static int thermostat_options_from_hvac_config(struct thermostat_channel_data *data,
+                                               const TChannelConfig_HVAC      *hvac_config,
                                                struct hvac_controller_options *options)
 {
     if (!hvac_config || !options)
@@ -146,7 +153,8 @@ static int thermostat_options_from_hvac_config(const TChannelConfig_HVAC      *h
     } else if (hvac_config->UsedAlgorithm == SUPLA_HVAC_ALGORITHM_ON_OFF_SETPOINT_AT_MOST) {
         options->algorithm = HVAC_CONTROLLER_ALGORITHM_ON_OFF_SETPOINT_AT_MOST;
     } else {
-        ESP_LOGE(TAG, "Unsupported HVAC algorithm: %u", hvac_config->UsedAlgorithm);
+        ESP_LOGE(TAG, "ch[%d]: unsupported HVAC algorithm: %u", thermostat_channel_id(data),
+                 hvac_config->UsedAlgorithm);
         return ESP_ERR_NOT_SUPPORTED;
     }
 
@@ -159,8 +167,8 @@ static int thermostat_options_from_hvac_config(const TChannelConfig_HVAC      *h
                    SUPLA_HVAC_TEMPERATURE_CONTROL_TYPE_ROOM_TEMPERATURE) {
         options->temperature_source = HVAC_CONTROLLER_TEMPERATURE_SOURCE_ROOM;
     } else {
-        ESP_LOGE(TAG, "Unsupported HVAC temperature control type: %u",
-                 hvac_config->TemperatureControlType);
+        ESP_LOGE(TAG, "ch[%d]: unsupported HVAC temperature control type: %u",
+                 thermostat_channel_id(data), hvac_config->TemperatureControlType);
         return ESP_ERR_NOT_SUPPORTED;
     }
 
@@ -180,8 +188,8 @@ static int thermostat_options_from_hvac_config(const TChannelConfig_HVAC      *h
         options->output_on_error = HVAC_CONTROLLER_OUTPUT_HEATING;
         break;
     default:
-        ESP_LOGE(TAG, "Unsupported HVAC output-on-error value: %d",
-                 hvac_config->OutputValueOnError);
+        ESP_LOGE(TAG, "ch[%d]: unsupported HVAC output-on-error value: %d",
+                 thermostat_channel_id(data), hvac_config->OutputValueOnError);
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -275,12 +283,13 @@ static int thermostat_apply_hvac_config(struct thermostat_channel_data *data,
         return ESP_ERR_NOT_SUPPORTED;
     }
 
-    rc = thermostat_options_from_hvac_config(hvac_config, &options);
+    rc = thermostat_options_from_hvac_config(data, hvac_config, &options);
     if (rc != ESP_OK)
         return rc;
     options.supported_modes = HVAC_CONTROLLER_MODE_CAPABILITY_HEAT_COOL;
     if (operation_mode == HVAC_CONTROLLER_MODE_COOL && options.freeze_protection_enabled) {
-        ESP_LOGW(TAG, "Ignoring freeze protection for cooling subfunction");
+        ESP_LOGW(TAG, "ch[%d]: ignoring freeze protection for cooling subfunction",
+                 thermostat_channel_id(data));
         options.freeze_protection_enabled = false;
     }
     if ((options.temperature_source == HVAC_CONTROLLER_TEMPERATURE_SOURCE_AUXILIARY ||
@@ -370,7 +379,8 @@ static esp_err_t thermostat_nvs_state_store(supla_channel_t                *chan
     esp_err_t rc =
         supla_esp_nvs_channel_state_store(channel, &data->nvs_state, sizeof(data->nvs_state));
     if (rc != ESP_OK)
-        ESP_LOGE(TAG, "Failed to persist thermostat state: %s", esp_err_to_name(rc));
+        ESP_LOGE(TAG, "ch[%d]: failed to persist thermostat state: %s",
+                 supla_channel_get_assigned_number(channel), esp_err_to_name(rc));
     return rc;
 }
 
@@ -391,7 +401,8 @@ static int thermostat_set_countdown(supla_channel_t *channel, struct thermostat_
     esp_err_t rc = esp_timer_stop(data->countdown_timer);
 
     if (rc != ESP_OK && rc != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(TAG, "Failed to stop thermostat countdown: %s", esp_err_to_name(rc));
+        ESP_LOGE(TAG, "ch[%d]: failed to stop thermostat countdown: %s",
+                 supla_channel_get_assigned_number(channel), esp_err_to_name(rc));
         return rc;
     }
 
@@ -402,7 +413,8 @@ static int thermostat_set_countdown(supla_channel_t *channel, struct thermostat_
                                       THERMOSTAT_COUNTDOWN_INTERVAL_MS * 1000);
         if (rc != ESP_OK) {
             data->seconds_left = 0;
-            ESP_LOGE(TAG, "Failed to start thermostat countdown: %s", esp_err_to_name(rc));
+            ESP_LOGE(TAG, "ch[%d]: failed to start thermostat countdown: %s",
+                     supla_channel_get_assigned_number(channel), esp_err_to_name(rc));
             thermostat_publish_countdown(channel, data);
             return rc;
         }
@@ -448,11 +460,11 @@ static int thermostat_read_temperature_c(void *context, float *temperature_c)
 
     int fallback_rc = thermometer_read(data->fallback_thermometer, temperature_c);
     if (fallback_rc == ESP_OK)
-        ESP_LOGW(TAG, "Main thermometer unavailable (%s); using fallback thermometer",
-                 esp_err_to_name(rc));
+        ESP_LOGW(TAG, "ch[%d]: main thermometer unavailable (%s); using fallback thermometer",
+                 thermostat_channel_id(data), esp_err_to_name(rc));
     else
-        ESP_LOGE(TAG, "Main thermometer failed (%s); fallback failed (%s)", esp_err_to_name(rc),
-                 esp_err_to_name(fallback_rc));
+        ESP_LOGE(TAG, "ch[%d]: main thermometer failed (%s); fallback failed (%s)",
+                 thermostat_channel_id(data), esp_err_to_name(rc), esp_err_to_name(fallback_rc));
     return fallback_rc;
 }
 
@@ -467,16 +479,38 @@ static int thermostat_read_aux_temperature_c(void *context, float *temperature_c
 static int thermostat_set_output(void *context, enum hvac_controller_output output)
 {
     struct thermostat_channel_data *data = context;
+    int                             rc;
 
     switch (output) {
     case HVAC_CONTROLLER_OUTPUT_OFF:
-        return relay_off(data->relay);
+        rc = relay_off(data->relay);
+        break;
     case HVAC_CONTROLLER_OUTPUT_HEATING:
     case HVAC_CONTROLLER_OUTPUT_COOLING:
-        return relay_on(data->relay);
+        rc = relay_on(data->relay);
+        break;
     default:
         return ESP_ERR_INVALID_ARG;
     }
+
+    if (rc == ESP_OK) {
+        int channel_id = supla_channel_get_assigned_number(data->supla_channel);
+        switch (output) {
+        case HVAC_CONTROLLER_OUTPUT_OFF:
+            ESP_LOGI(TAG, "ch[%d]: output disabled", channel_id);
+            break;
+        case HVAC_CONTROLLER_OUTPUT_HEATING:
+            ESP_LOGI(TAG, "ch[%d]: heating enabled", channel_id);
+            break;
+        case HVAC_CONTROLLER_OUTPUT_COOLING:
+            ESP_LOGI(TAG, "ch[%d]: cooling enabled", channel_id);
+            break;
+        default:
+            break;
+        }
+    }
+
+    return rc;
 }
 
 static int update_channel_value(supla_channel_t *channel, struct thermostat_channel_data *data)
@@ -542,19 +576,21 @@ static int update_channel_value(supla_channel_t *channel, struct thermostat_chan
     if (rc != 0)
         return ESP_ERR_INVALID_ARG;
     if (sensor_rc != 0) {
-        ESP_LOGE(TAG, "Thermometer read failed: %d", sensor_rc);
+        ESP_LOGE(TAG, "ch[%d]: thermometer read failed: %d",
+                 supla_channel_get_assigned_number(channel), sensor_rc);
     } else if (!isfinite(measured_temperature_c)) {
-        ESP_LOGE(TAG, "Thermometer returned an invalid temperature: %.2f C",
-                 (double)measured_temperature_c);
+        ESP_LOGE(TAG, "ch[%d]: thermometer returned an invalid temperature: %.2f C",
+                 supla_channel_get_assigned_number(channel), (double)measured_temperature_c);
     }
     if (aux_sensor_required && (aux_sensor_rc != 0 || !isfinite(measured_aux_temperature_c)))
-        ESP_LOGE(TAG, "Auxiliary thermometer read failed or returned an invalid temperature: %d",
-                 aux_sensor_rc);
+        ESP_LOGE(TAG, "ch[%d]: aux thermometer read failed or returned an invalid temperature: %d",
+                 supla_channel_get_assigned_number(channel), aux_sensor_rc);
 
     rc = hvac_controller_update_with_temperatures(&data->controller, measured_temperature_c,
                                                   measured_aux_temperature_c);
     if (rc != 0)
-        ESP_LOGE(TAG, "HVAC controller update failed: %d", rc);
+        ESP_LOGE(TAG, "ch[%d]: HVAC controller update failed: %d",
+                 supla_channel_get_assigned_number(channel), rc);
 
     value.IsOn = target_enabled ? 1 : 0;
     value.Mode = target_enabled ? target_supla_mode : SUPLA_HVAC_MODE_OFF;
@@ -628,7 +664,8 @@ static void thermostat_countdown_timer_event(void *arg)
     }
 
     if (rc != ESP_OK)
-        ESP_LOGE(TAG, "Thermostat countdown update failed: %s", esp_err_to_name(rc));
+        ESP_LOGE(TAG, "ch[%d]: thermostat countdown update failed: %s",
+                 supla_channel_get_assigned_number(channel), esp_err_to_name(rc));
     xSemaphoreGive(data->mutex);
 }
 
@@ -646,7 +683,8 @@ static int thermostat_channel_init(supla_channel_t *channel)
         data->nvs_state = saved_state;
         if (saved_state.hvac_config_valid &&
             thermostat_apply_hvac_config(data, &saved_state.hvac_config) != ESP_OK) {
-            ESP_LOGW(TAG, "Ignoring saved HVAC settings unsupported by this controller");
+            ESP_LOGW(TAG, "ch[%d]: ignoring saved HVAC settings unsupported by this controller",
+                     supla_channel_get_assigned_number(channel));
             restore_compatible = false;
         }
         if (restore_compatible) {
@@ -656,7 +694,8 @@ static int thermostat_channel_init(supla_channel_t *channel)
                      hvac_controller_set_heating_setpoint(&data->controller,
                                                           saved_state.manual_setpoint_c);
             if (rc != 0) {
-                ESP_LOGE(TAG, "Failed to restore thermostat setpoint");
+                ESP_LOGE(TAG, "ch[%d]: failed to restore thermostat setpoint",
+                         supla_channel_get_assigned_number(channel));
                 return ESP_ERR_INVALID_STATE;
             }
             ESP_LOGI(TAG, "Restored thermostat configuration and schedule from NVS");
@@ -667,9 +706,11 @@ static int thermostat_channel_init(supla_channel_t *channel)
     } else if (rc == ESP_ERR_NVS_NOT_FOUND) {
         ESP_LOGI(TAG, "No saved thermostat state; using defaults");
     } else if (rc != ESP_OK) {
-        ESP_LOGW(TAG, "Unable to restore thermostat state: %s", esp_err_to_name(rc));
+        ESP_LOGW(TAG, "ch[%d]: unable to restore thermostat state: %s",
+                 supla_channel_get_assigned_number(channel), esp_err_to_name(rc));
     } else {
-        ESP_LOGW(TAG, "Ignoring invalid or incompatible thermostat state in NVS");
+        ESP_LOGW(TAG, "ch[%d]: ignoring invalid or incompatible thermostat state in NVS",
+                 supla_channel_get_assigned_number(channel));
     }
 
     if (xSemaphoreTake(data->mutex, portMAX_DELAY) != pdTRUE)
@@ -677,11 +718,13 @@ static int thermostat_channel_init(supla_channel_t *channel)
     rc = update_channel_value(channel, data);
     xSemaphoreGive(data->mutex);
     if (rc != ESP_OK && rc != ESP_ERR_INVALID_ARG)
-        ESP_LOGW(TAG, "Initial thermostat update failed: %s", esp_err_to_name(rc));
+        ESP_LOGW(TAG, "ch[%d]: initial thermostat update failed: %s",
+                 supla_channel_get_assigned_number(channel), esp_err_to_name(rc));
 
     rc = esp_timer_start_periodic(data->timer, (uint64_t)data->poll_interval_ms * 1000);
     if (rc != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to start thermostat timer: %s", esp_err_to_name(rc));
+        ESP_LOGE(TAG, "ch[%d]: failed to start thermostat timer: %s",
+                 supla_channel_get_assigned_number(channel), esp_err_to_name(rc));
         return rc;
     }
     return SUPLA_RESULTCODE_TRUE;
@@ -719,20 +762,22 @@ static int thermostat_set_value(supla_channel_t *channel, TSD_SuplaChannelNewVal
     case SUPLA_HVAC_MODE_COOL:
         if (value->Mode != selected_mode) {
             xSemaphoreGive(data->mutex);
-            ESP_LOGE(TAG, "Requested mode %u conflicts with configured subfunction %u", value->Mode,
-                     selected_mode);
+            ESP_LOGE(TAG, "ch[%d]: requested mode %u conflicts with configured subfunction %u",
+                     supla_channel_get_assigned_number(channel), value->Mode, selected_mode);
             return ESP_ERR_INVALID_ARG;
         }
         break;
     default:
         xSemaphoreGive(data->mutex);
-        ESP_LOGE(TAG, "Unsupported HVAC mode: %u", value->Mode);
+        ESP_LOGE(TAG, "ch[%d]: unsupported HVAC mode: %u",
+                 supla_channel_get_assigned_number(channel), value->Mode);
         return ESP_ERR_INVALID_ARG;
     }
 
     if (value->Flags & other_setpoint_flag) {
         xSemaphoreGive(data->mutex);
-        ESP_LOGE(TAG, "Received setpoint for the unconfigured thermostat subfunction");
+        ESP_LOGE(TAG, "ch[%d]: received setpoint for the unconfigured thermostat subfunction",
+                 supla_channel_get_assigned_number(channel));
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -744,7 +789,8 @@ static int thermostat_set_value(supla_channel_t *channel, TSD_SuplaChannelNewVal
             (cool_mode ? hvac_controller_set_cooling_setpoint(&data->controller, setpoint) :
                          hvac_controller_set_heating_setpoint(&data->controller, setpoint)) != 0) {
             xSemaphoreGive(data->mutex);
-            ESP_LOGE(TAG, "Rejected invalid setpoint: %.2f C", (double)setpoint);
+            ESP_LOGE(TAG, "ch[%d]: rejected invalid setpoint: %.2f C",
+                     supla_channel_get_assigned_number(channel), (double)setpoint);
             return ESP_ERR_INVALID_ARG;
         }
         data->nvs_state.manual_setpoint_c = setpoint;
@@ -803,14 +849,16 @@ static int thermostat_config_set(supla_channel_t *channel, TSDS_SetChannelConfig
         supla_channel_get_config(data->thermometer_channel, &thermometer_config) !=
             SUPLA_RESULT_TRUE ||
         !is_thermometer_channel(data->thermometer_channel)) {
-        ESP_LOGE(TAG, "Thermometer channel must be added before the thermostat");
+        ESP_LOGE(TAG, "ch[%d]: thermometer channel must be added before the thermostat",
+                 supla_channel_get_assigned_number(channel));
         return SUPLA_RESULTCODE_CHANNEL_CONFLICT;
     }
     if (data->aux_thermometer_channel) {
         aux_thermometer_number = supla_channel_get_assigned_number(data->aux_thermometer_channel);
         if (aux_thermometer_number < 0 || aux_thermometer_number == thermometer_number ||
             !is_thermometer_channel(data->aux_thermometer_channel)) {
-            ESP_LOGE(TAG, "Auxiliary thermometer must be added before the thermostat");
+            ESP_LOGE(TAG, "ch[%d]: aux thermometer must be added before the thermostat",
+                     supla_channel_get_assigned_number(channel));
             return SUPLA_RESULTCODE_CHANNEL_CONFLICT;
         }
     }
@@ -948,7 +996,10 @@ static int thermostat_config_set(supla_channel_t *channel, TSDS_SetChannelConfig
     config->ConfigSize = sizeof(hvac_config);
     memcpy(config->Config, &hvac_config, sizeof(hvac_config));
     if (store_rc != ESP_OK)
-        ESP_LOGE(TAG, "HVAC configuration was not persisted; defaults will be used after restart");
+        ESP_LOGE(
+            TAG,
+            "ch[%d]: HVAC configuration was not persisted; defaults will be used after restart",
+            supla_channel_get_assigned_number(channel));
     return SUPLA_RESULTCODE_TRUE;
 }
 
@@ -963,11 +1014,13 @@ static int thermostat_config_recv(supla_channel_t *channel, TSD_ChannelConfig *c
     if (config->ConfigType != SUPLA_CONFIG_TYPE_DEFAULT)
         return SUPLA_RESULTCODE_TRUE;
     if (config->ConfigSize == 0) {
-        ESP_LOGD(TAG, "No HVAC configuration received; keeping thermostat defaults");
+        ESP_LOGD(TAG, "ch[%d]: no HVAC configuration received; keeping thermostat defaults",
+                 supla_channel_get_assigned_number(channel));
         return SUPLA_RESULTCODE_TRUE;
     }
     if (config->ConfigSize < sizeof(hvac_config)) {
-        ESP_LOGE(TAG, "Received incomplete HVAC configuration");
+        ESP_LOGE(TAG, "ch[%d]: received incomplete HVAC configuration",
+                 supla_channel_get_assigned_number(channel));
         return ESP_ERR_INVALID_SIZE;
     }
 
@@ -987,8 +1040,8 @@ static int thermostat_config_recv(supla_channel_t *channel, TSD_ChannelConfig *c
     rc = thermostat_apply_hvac_config(data, &hvac_config);
     if (rc != ESP_OK) {
         xSemaphoreGive(data->mutex);
-        ESP_LOGE(TAG, "Rejected unsupported or invalid HVAC controller configuration: %s",
-                 esp_err_to_name(rc));
+        ESP_LOGE(TAG, "ch[%d]: rejected unsupported or invalid HVAC controller configuration: %s",
+                 supla_channel_get_assigned_number(channel), esp_err_to_name(rc));
         return rc;
     }
 
@@ -1001,7 +1054,8 @@ static int thermostat_config_recv(supla_channel_t *channel, TSD_ChannelConfig *c
     xSemaphoreGive(data->mutex);
 
     if (rc != 0) {
-        ESP_LOGE(TAG, "Failed to apply received HVAC configuration: %s", esp_err_to_name(rc));
+        ESP_LOGE(TAG, "ch[%d]: failed to apply received HVAC configuration: %s",
+                 supla_channel_get_assigned_number(channel), esp_err_to_name(rc));
         return rc;
     }
     return SUPLA_RESULTCODE_TRUE;
@@ -1010,18 +1064,20 @@ static int thermostat_config_recv(supla_channel_t *channel, TSD_ChannelConfig *c
 static int thermostat_schedule_recv(supla_channel_t *channel, TSD_ChannelConfig *config)
 {
     struct thermostat_channel_data *data = supla_channel_get_data(channel);
-    TChannelConfig_WeeklySchedule  *schedule;
+    int                             channel_id = supla_channel_get_assigned_number(channel);
+    int                             rc;
+
+    TChannelConfig_WeeklySchedule *schedule;
     unsigned char expected_config_type = data->operation_mode == HVAC_CONTROLLER_MODE_COOL ?
                                              SUPLA_CONFIG_TYPE_ALT_WEEKLY_SCHEDULE :
                                              SUPLA_CONFIG_TYPE_WEEKLY_SCHEDULE;
-    int           rc;
 
-    ESP_LOGI(TAG, "Received schedule config: type=%d size=%d", config->ConfigType,
-             config->ConfigSize);
+    ESP_LOGI(TAG, "ch[%d]: received schedule config: type=%d size=%d", channel_id,
+             config->ConfigType, config->ConfigSize);
     if (config->ConfigType != expected_config_type)
         return SUPLA_RESULTCODE_TRUE;
     if (config->ConfigSize == 0) {
-        ESP_LOGI(TAG, "No weekly schedule configured");
+        ESP_LOGI(TAG, "ch[%d]: no weekly schedule configured", channel_id);
         if (xSemaphoreTake(data->mutex, portMAX_DELAY) != pdTRUE)
             return ESP_FAIL;
         data->nvs_state.schedule_valid = false;
@@ -1033,7 +1089,7 @@ static int thermostat_schedule_recv(supla_channel_t *channel, TSD_ChannelConfig 
         return rc == ESP_OK ? SUPLA_RESULTCODE_TRUE : rc;
     }
     if (config->ConfigSize < sizeof(*schedule)) {
-        ESP_LOGE(TAG, "Received incomplete thermostat schedule");
+        ESP_LOGE(TAG, "ch[%d]: received incomplete thermostat schedule", channel_id);
         return ESP_ERR_INVALID_SIZE;
     }
 
@@ -1045,17 +1101,9 @@ static int thermostat_schedule_recv(supla_channel_t *channel, TSD_ChannelConfig 
     rc = validate_schedule(schedule, data->controller.options.min_setpoint_c,
                            data->controller.options.max_setpoint_c, data->operation_mode);
     if (rc != ESP_OK) {
-        ESP_LOGE(TAG, "Received invalid thermostat schedule");
+        ESP_LOGE(TAG, "ch[%d]: received invalid thermostat schedule", channel_id);
         free(schedule);
         return rc;
-    }
-
-    for (unsigned int program = 0; program < SUPLA_WEEKLY_SCHEDULE_PROGRAMS_MAX_SIZE; ++program) {
-        int16_t setpoint = data->operation_mode == HVAC_CONTROLLER_MODE_COOL ?
-                               schedule->Program[program].SetpointTemperatureCool :
-                               schedule->Program[program].SetpointTemperatureHeat;
-        ESP_LOGI(TAG, "Schedule program %u: mode=%d setpoint=%d.%02d C", program + 1,
-                 schedule->Program[program].Mode, setpoint / 100, setpoint % 100);
     }
 
     if (xSemaphoreTake(data->mutex, portMAX_DELAY) != pdTRUE) {
@@ -1064,7 +1112,7 @@ static int thermostat_schedule_recv(supla_channel_t *channel, TSD_ChannelConfig 
     }
     data->nvs_state.schedule = *schedule;
     data->nvs_state.schedule_valid = true;
-    ESP_LOGI(TAG, "Thermostat weekly schedule accepted");
+    ESP_LOGI(TAG, "ch[%d]: thermostat weekly schedule accepted", channel_id);
     free(schedule);
     rc = thermostat_nvs_state_store(channel, data);
     if (rc == ESP_OK)
@@ -1212,6 +1260,7 @@ supla_channel_t *supla_thermostat_channel_create(const struct thermostat_channel
 
     data->fallback_thermometer = config->fallback_thermometer;
     data->relay = config->relay;
+    data->supla_channel = channel;
     data->thermometer_channel = config->thermometer_channel;
     data->aux_thermometer_channel = config->aux_thermometer_channel;
     data->aux_thermometer_type = config->aux_thermometer_type;
@@ -1277,16 +1326,20 @@ int supla_thermostat_channel_delete(supla_channel_t *channel)
 
     rc = esp_timer_stop(data->timer);
     if (rc != ESP_OK && rc != ESP_ERR_INVALID_STATE)
-        ESP_LOGE(TAG, "Failed to stop thermostat timer: %s", esp_err_to_name(rc));
+        ESP_LOGE(TAG, "ch[%d]: failed to stop thermostat timer: %s",
+                 supla_channel_get_assigned_number(channel), esp_err_to_name(rc));
     rc = esp_timer_delete(data->timer);
     if (rc != ESP_OK)
-        ESP_LOGE(TAG, "Failed to delete thermostat timer: %s", esp_err_to_name(rc));
+        ESP_LOGE(TAG, "ch[%d]: failed to delete thermostat timer: %s",
+                 supla_channel_get_assigned_number(channel), esp_err_to_name(rc));
     rc = esp_timer_stop(data->countdown_timer);
     if (rc != ESP_OK && rc != ESP_ERR_INVALID_STATE)
-        ESP_LOGE(TAG, "Failed to stop thermostat countdown: %s", esp_err_to_name(rc));
+        ESP_LOGE(TAG, "ch[%d]: failed to stop thermostat countdown: %s",
+                 supla_channel_get_assigned_number(channel), esp_err_to_name(rc));
     rc = esp_timer_delete(data->countdown_timer);
     if (rc != ESP_OK)
-        ESP_LOGE(TAG, "Failed to delete thermostat countdown timer: %s", esp_err_to_name(rc));
+        ESP_LOGE(TAG, "ch[%d]: failed to delete thermostat countdown timer: %s",
+                 supla_channel_get_assigned_number(channel), esp_err_to_name(rc));
     vSemaphoreDelete(data->mutex);
     free(data);
     return supla_channel_free(channel);
