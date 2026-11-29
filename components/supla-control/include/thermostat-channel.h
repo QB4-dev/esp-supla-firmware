@@ -19,6 +19,8 @@
  *
  * @note Add the main thermometer channel to the same SUPLA device before this
  * channel so its channel number can be used in the HVAC configuration.
+ * The main thermometer may be changed by cloud configuration to another
+ * registered thermometer channel on the same device.
  * Add the auxiliary thermometer before this channel as well, when configured.
  * The thermometer channels must be created with
  * supla_thermometer_channel_create(). The relay, fallback thermometer, and

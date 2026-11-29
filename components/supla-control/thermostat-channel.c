@@ -18,6 +18,7 @@
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <esp-supla.h>
+#include <libsupla/device.h>
 #include <thermometer-channel.h>
 
 static const char *TAG = "THERMOSTAT";
@@ -104,6 +105,17 @@ static bool is_thermometer_channel(supla_channel_t *channel)
     default:
         return false;
     }
+}
+
+static supla_channel_t *find_thermometer_channel(supla_channel_t *channel,
+                                                 unsigned char    channel_number)
+{
+    supla_dev_t *device = supla_channel_get_assigned_device(channel);
+    if (!device)
+        return NULL;
+
+    supla_channel_t *thermometer_channel = supla_dev_get_channel_by_num(device, channel_number);
+    return is_thermometer_channel(thermometer_channel) ? thermometer_channel : NULL;
 }
 
 static bool is_initialized_thermometer(const thermometer_t *thermometer)
@@ -679,13 +691,18 @@ static int thermostat_channel_init(supla_channel_t *channel)
     if (rc == ESP_OK &&
         thermostat_nvs_state_is_valid(&saved_state, data->controller.options.min_setpoint_c,
                                       data->controller.options.max_setpoint_c)) {
-        bool restore_compatible = true;
+        bool             restore_compatible = true;
+        supla_channel_t *saved_main_thermometer = NULL;
         data->nvs_state = saved_state;
-        if (saved_state.hvac_config_valid &&
-            thermostat_apply_hvac_config(data, &saved_state.hvac_config) != ESP_OK) {
-            ESP_LOGW(TAG, "ch[%d]: ignoring saved HVAC settings unsupported by this controller",
-                     supla_channel_get_assigned_number(channel));
-            restore_compatible = false;
+        if (saved_state.hvac_config_valid) {
+            saved_main_thermometer =
+                find_thermometer_channel(channel, saved_state.hvac_config.MainThermometerChannelNo);
+            if (!saved_main_thermometer ||
+                thermostat_apply_hvac_config(data, &saved_state.hvac_config) != ESP_OK) {
+                ESP_LOGW(TAG, "ch[%d]: ignoring saved HVAC settings unsupported by this controller",
+                         supla_channel_get_assigned_number(channel));
+                restore_compatible = false;
+            }
         }
         if (restore_compatible) {
             rc = data->operation_mode == HVAC_CONTROLLER_MODE_COOL ?
@@ -698,6 +715,8 @@ static int thermostat_channel_init(supla_channel_t *channel)
                          supla_channel_get_assigned_number(channel));
                 return ESP_ERR_INVALID_STATE;
             }
+            if (saved_main_thermometer)
+                data->thermometer_channel = saved_main_thermometer;
             ESP_LOGI(TAG, "Restored thermostat configuration and schedule from NVS");
         } else {
             data->nvs_state = default_state;
@@ -1007,6 +1026,7 @@ static int thermostat_config_recv(supla_channel_t *channel, TSD_ChannelConfig *c
 {
     struct thermostat_channel_data *data = supla_channel_get_data(channel);
     TChannelConfig_HVAC             hvac_config;
+    supla_channel_t                *main_thermometer;
     enum hvac_controller_mode       previous_operation_mode;
     int                             rc = ESP_OK;
     esp_err_t                       persist_rc;
@@ -1025,6 +1045,13 @@ static int thermostat_config_recv(supla_channel_t *channel, TSD_ChannelConfig *c
     }
 
     memcpy(&hvac_config, config->Config, sizeof(hvac_config));
+    main_thermometer = find_thermometer_channel(channel, hvac_config.MainThermometerChannelNo);
+    if (!main_thermometer) {
+        ESP_LOGE(TAG, "ch[%d]: invalid main thermometer channel %u",
+                 supla_channel_get_assigned_number(channel), hvac_config.MainThermometerChannelNo);
+        return SUPLA_RESULTCODE_CHANNEL_CONFLICT;
+    }
+
     if (xSemaphoreTake(data->mutex, portMAX_DELAY) != pdTRUE)
         return ESP_FAIL;
     previous_operation_mode = data->operation_mode;
@@ -1044,6 +1071,7 @@ static int thermostat_config_recv(supla_channel_t *channel, TSD_ChannelConfig *c
                  supla_channel_get_assigned_number(channel), esp_err_to_name(rc));
         return rc;
     }
+    data->thermometer_channel = main_thermometer;
 
     if (previous_operation_mode != data->operation_mode)
         data->nvs_state.schedule_valid = false;
