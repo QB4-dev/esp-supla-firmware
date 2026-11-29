@@ -17,6 +17,17 @@
 
 static const char *TAG = "BSP";
 
+#define LED_SETTINGS_GR "LED"
+
+static const char *led_state_labels[] = { [0] = "ON", [1] = "OFF", NULL };
+static setting_t led_settings[] = {
+    { .id = "ONLINE",
+      .label = "ONLINE STATE",
+      .type = SETTING_TYPE_ONEOF,
+      .oneof = { 0, 0, led_state_labels } },
+    {}
+};
+
 #define CHANNELS_COUNT 6
 static relay_t board_relays[CHANNELS_COUNT];
 static relay_gpio_config_t board_relay_gpio_configs[CHANNELS_COUNT] = {
@@ -73,6 +84,7 @@ DEFINE_CHANNEL_SETTINGS(5, 6);
       .settings = channel_##number##_settings }
 
 static const settings_group_t board_settings_pack[] = {
+    { .id = LED_SETTINGS_GR, .label = "Led settings", .settings = led_settings },
     CHANNEL_SETTINGS_GROUP(1),
     CHANNEL_SETTINGS_GROUP(2),
     CHANNEL_SETTINGS_GROUP(3),
@@ -102,7 +114,10 @@ static bool channel_uses_thermostat(int channel_index)
 }
 
 #else
-static const settings_group_t board_settings_pack[] = { {} };
+static const settings_group_t board_settings_pack[] = {
+    { .id = LED_SETTINGS_GR, .label = "Led settings", .settings = led_settings },
+    {},
+};
 #endif
 
 static bsp_t brd_esp32s3_relay_6ch = {
@@ -164,11 +179,13 @@ esp_err_t board_early_init(void)
 
 esp_err_t board_supla_init(supla_dev_t *dev)
 {
+    setting_t *led_setting = settings_pack_find(bsp->settings_pack, LED_SETTINGS_GR, "ONLINE");
     struct status_led_rgb_config led_conf = {
         .gpio = GPIO_NUM_38,
         .type = LED_MODEL_WS2812,
         .pixel_format = LED_STRIP_COLOR_COMPONENT_FMT_RGB,
         .color = { .g = 0xff },
+        .online_set = led_setting ? led_setting->boolean.val : false,
     };
 
     status_led = supla_status_led_rgb_init(dev, &led_conf);

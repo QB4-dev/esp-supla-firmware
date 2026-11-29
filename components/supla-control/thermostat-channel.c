@@ -6,18 +6,19 @@
 
 #include "include/thermostat-channel.h"
 
-#include <esp-supla.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+
 #include <math.h>
 #include <nvs.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <thermometer-channel.h>
 
 #include <esp_log.h>
 #include <esp_timer.h>
-#include <freertos/FreeRTOS.h>
-#include <freertos/semphr.h>
+#include <esp-supla.h>
+#include <thermometer-channel.h>
 
 static const char *TAG = "THERMOSTAT";
 #define THERMOSTAT_DEFAULT_POLL_INTERVAL_MS 10000
@@ -60,21 +61,21 @@ struct thermostat_nvs_state {
 };
 
 struct thermostat_channel_data {
-    thermometer_t                 *fallback_thermometer;
-    relay_t                       *relay;
-    struct hvac_controller        controller;
-    enum hvac_controller_mode     operation_mode;
-    supla_channel_t              *thermometer_channel;
-    supla_channel_t              *aux_thermometer_channel;
-    unsigned char                 aux_thermometer_type;
-    esp_timer_handle_t            timer;
-    esp_timer_handle_t            countdown_timer;
-    SemaphoreHandle_t             mutex;
-    uint32_t                      poll_interval_ms;
-    uint32_t                      seconds_left;
-    struct thermostat_nvs_state   nvs_state;
-    bool                          sensor_error;
-    bool                          clock_error;
+    thermometer_t              *fallback_thermometer;
+    relay_t                    *relay;
+    struct hvac_controller      controller;
+    enum hvac_controller_mode   operation_mode;
+    supla_channel_t            *thermometer_channel;
+    supla_channel_t            *aux_thermometer_channel;
+    unsigned char               aux_thermometer_type;
+    esp_timer_handle_t          timer;
+    esp_timer_handle_t          countdown_timer;
+    SemaphoreHandle_t           mutex;
+    uint32_t                    poll_interval_ms;
+    uint32_t                    seconds_left;
+    struct thermostat_nvs_state nvs_state;
+    bool                        sensor_error;
+    bool                        clock_error;
 };
 
 static bool is_thermometer_channel(supla_channel_t *channel)
@@ -122,8 +123,8 @@ static float temperature_from_protocol(int16_t temperature)
     return temperature / 100.0f;
 }
 
-static int thermostat_options_from_hvac_config(
-    const TChannelConfig_HVAC *hvac_config, struct hvac_controller_options *options)
+static int thermostat_options_from_hvac_config(const TChannelConfig_HVAC      *hvac_config,
+                                               struct hvac_controller_options *options)
 {
     if (!hvac_config || !options)
         return ESP_ERR_INVALID_ARG;
@@ -150,7 +151,7 @@ static int thermostat_options_from_hvac_config(
     }
 
     if (hvac_config->TemperatureControlType ==
-            SUPLA_HVAC_TEMPERATURE_CONTROL_TYPE_AUX_HEATER_COOLER_TEMPERATURE) {
+        SUPLA_HVAC_TEMPERATURE_CONTROL_TYPE_AUX_HEATER_COOLER_TEMPERATURE) {
         options->temperature_source = HVAC_CONTROLLER_TEMPERATURE_SOURCE_AUXILIARY;
     } else if (hvac_config->TemperatureControlType ==
                    SUPLA_HVAC_TEMPERATURE_CONTROL_TYPE_NOT_SUPPORTED ||
@@ -198,39 +199,32 @@ static int thermostat_options_from_hvac_config(
         options->heat_protection_c = temperature_from_protocol(
             hvac_config->Temperatures.Temperature[HVAC_TEMPERATURE_INDEX_HEAT_PROTECTION]);
 
-    options->eco_setpoint_enabled =
-        hvac_config->Temperatures.Index & TEMPERATURE_ECO;
+    options->eco_setpoint_enabled = hvac_config->Temperatures.Index & TEMPERATURE_ECO;
     if (options->eco_setpoint_enabled)
         options->eco_setpoint_c = temperature_from_protocol(
             hvac_config->Temperatures.Temperature[HVAC_TEMPERATURE_INDEX_ECO]);
-    options->comfort_setpoint_enabled =
-        hvac_config->Temperatures.Index & TEMPERATURE_COMFORT;
+    options->comfort_setpoint_enabled = hvac_config->Temperatures.Index & TEMPERATURE_COMFORT;
     if (options->comfort_setpoint_enabled)
         options->comfort_setpoint_c = temperature_from_protocol(
             hvac_config->Temperatures.Temperature[HVAC_TEMPERATURE_INDEX_COMFORT]);
-    options->boost_setpoint_enabled =
-        hvac_config->Temperatures.Index & TEMPERATURE_BOOST;
+    options->boost_setpoint_enabled = hvac_config->Temperatures.Index & TEMPERATURE_BOOST;
     if (options->boost_setpoint_enabled)
         options->boost_setpoint_c = temperature_from_protocol(
             hvac_config->Temperatures.Temperature[HVAC_TEMPERATURE_INDEX_BOOST]);
-    options->below_alarm_enabled =
-        hvac_config->Temperatures.Index & TEMPERATURE_BELOW_ALARM;
+    options->below_alarm_enabled = hvac_config->Temperatures.Index & TEMPERATURE_BELOW_ALARM;
     if (options->below_alarm_enabled)
         options->below_alarm_c = temperature_from_protocol(
             hvac_config->Temperatures.Temperature[HVAC_TEMPERATURE_INDEX_BELOW_ALARM]);
-    options->above_alarm_enabled =
-        hvac_config->Temperatures.Index & TEMPERATURE_ABOVE_ALARM;
+    options->above_alarm_enabled = hvac_config->Temperatures.Index & TEMPERATURE_ABOVE_ALARM;
     if (options->above_alarm_enabled)
         options->above_alarm_c = temperature_from_protocol(
             hvac_config->Temperatures.Temperature[HVAC_TEMPERATURE_INDEX_ABOVE_ALARM]);
     if (hvac_config->Temperatures.Index & TEMPERATURE_HEAT_COOL_OFFSET_MIN)
         options->min_heat_cool_offset_c = temperature_from_protocol(
-            hvac_config->Temperatures
-                .Temperature[HVAC_TEMPERATURE_INDEX_HEAT_COOL_OFFSET_MIN]);
+            hvac_config->Temperatures.Temperature[HVAC_TEMPERATURE_INDEX_HEAT_COOL_OFFSET_MIN]);
     if (hvac_config->Temperatures.Index & TEMPERATURE_HEAT_COOL_OFFSET_MAX)
         options->max_heat_cool_offset_c = temperature_from_protocol(
-            hvac_config->Temperatures
-                .Temperature[HVAC_TEMPERATURE_INDEX_HEAT_COOL_OFFSET_MAX]);
+            hvac_config->Temperatures.Temperature[HVAC_TEMPERATURE_INDEX_HEAT_COOL_OFFSET_MAX]);
 
     if (hvac_config->Temperatures.Index & TEMPERATURE_AUX_HISTERESIS)
         options->aux_hysteresis_c = temperature_from_protocol(
@@ -264,12 +258,12 @@ static int thermostat_options_from_hvac_config(
 }
 
 static int thermostat_apply_hvac_config(struct thermostat_channel_data *data,
-                                        const TChannelConfig_HVAC *hvac_config)
+                                        const TChannelConfig_HVAC      *hvac_config)
 {
-    struct hvac_controller       updated_controller = data->controller;
+    struct hvac_controller         updated_controller = data->controller;
     struct hvac_controller_options options = data->controller.options;
-    enum hvac_controller_mode    operation_mode;
-    int                           rc;
+    enum hvac_controller_mode      operation_mode;
+    int                            rc;
 
     if (hvac_config->Subfunction == SUPLA_HVAC_SUBFUNCTION_COOL) {
         operation_mode = HVAC_CONTROLLER_MODE_COOL;
@@ -300,8 +294,7 @@ static int thermostat_apply_hvac_config(struct thermostat_channel_data *data,
     if (hvac_config->Temperatures.Index & TEMPERATURE_HISTERESIS) {
         options.hysteresis_c = temperature_from_protocol(
             hvac_config->Temperatures.Temperature[HVAC_TEMPERATURE_INDEX_HYSTERESIS]);
-        if (!isfinite(options.hysteresis_c) ||
-            options.hysteresis_c < THERMOSTAT_MIN_HYSTERESIS_C ||
+        if (!isfinite(options.hysteresis_c) || options.hysteresis_c < THERMOSTAT_MIN_HYSTERESIS_C ||
             options.hysteresis_c > 20.0f)
             return ESP_ERR_INVALID_ARG;
     }
@@ -334,8 +327,8 @@ static bool thermostat_setpoint_is_valid(float setpoint_c, float min_setpoint_c,
 static int validate_schedule(const TChannelConfig_WeeklySchedule *schedule, float min_setpoint_c,
                              float max_setpoint_c, enum hvac_controller_mode operation_mode)
 {
-    bool         used[SUPLA_WEEKLY_SCHEDULE_PROGRAMS_MAX_SIZE] = {};
-    unsigned int quarter;
+    bool          used[SUPLA_WEEKLY_SCHEDULE_PROGRAMS_MAX_SIZE] = {};
+    unsigned int  quarter;
     unsigned char mode = operation_mode == HVAC_CONTROLLER_MODE_COOL ? SUPLA_HVAC_MODE_COOL :
                                                                        SUPLA_HVAC_MODE_HEAT;
 
@@ -458,8 +451,8 @@ static int thermostat_read_temperature_c(void *context, float *temperature_c)
         ESP_LOGW(TAG, "Main thermometer unavailable (%s); using fallback thermometer",
                  esp_err_to_name(rc));
     else
-        ESP_LOGE(TAG, "Main thermometer failed (%s); fallback failed (%s)",
-                 esp_err_to_name(rc), esp_err_to_name(fallback_rc));
+        ESP_LOGE(TAG, "Main thermometer failed (%s); fallback failed (%s)", esp_err_to_name(rc),
+                 esp_err_to_name(fallback_rc));
     return fallback_rc;
 }
 
@@ -488,29 +481,29 @@ static int thermostat_set_output(void *context, enum hvac_controller_output outp
 
 static int update_channel_value(supla_channel_t *channel, struct thermostat_channel_data *data)
 {
-    struct tm  local_time;
-    THVACValue value = {};
-    float      measured_temperature_c = NAN;
-    float      measured_aux_temperature_c = NAN;
-    float      target_setpoint = data->nvs_state.manual_setpoint_c;
+    struct tm     local_time;
+    THVACValue    value = {};
+    float         measured_temperature_c = NAN;
+    float         measured_aux_temperature_c = NAN;
+    float         target_setpoint = data->nvs_state.manual_setpoint_c;
     unsigned char target_supla_mode = data->operation_mode == HVAC_CONTROLLER_MODE_COOL ?
-                                          SUPLA_HVAC_MODE_COOL : SUPLA_HVAC_MODE_HEAT;
-    bool       target_enabled = data->nvs_state.manual_enabled && !data->nvs_state.weekly_schedule;
-    int        sensor_rc;
-    int        aux_sensor_rc = 0;
-    bool       aux_sensor_required;
-    int        rc;
+                                          SUPLA_HVAC_MODE_COOL :
+                                          SUPLA_HVAC_MODE_HEAT;
+    bool target_enabled = data->nvs_state.manual_enabled && !data->nvs_state.weekly_schedule;
+    int  sensor_rc;
+    int  aux_sensor_rc = 0;
+    bool aux_sensor_required;
+    int  rc;
 
     sensor_rc = thermostat_read_temperature_c(data, &measured_temperature_c);
     data->sensor_error = sensor_rc != 0 || !isfinite(measured_temperature_c);
-    aux_sensor_required =
-        data->controller.options.temperature_source ==
-            HVAC_CONTROLLER_TEMPERATURE_SOURCE_AUXILIARY ||
-        data->controller.options.aux_min_max_enabled;
+    aux_sensor_required = data->controller.options.temperature_source ==
+                              HVAC_CONTROLLER_TEMPERATURE_SOURCE_AUXILIARY ||
+                          data->controller.options.aux_min_max_enabled;
     if (aux_sensor_required) {
         aux_sensor_rc = data->aux_thermometer_channel ?
-                            supla_thermometer_channel_get_local(
-                                data->aux_thermometer_channel, &measured_aux_temperature_c, NULL) :
+                            supla_thermometer_channel_get_local(data->aux_thermometer_channel,
+                                                                &measured_aux_temperature_c, NULL) :
                             ESP_ERR_NOT_SUPPORTED;
         if (aux_sensor_rc != 0 || !isfinite(measured_aux_temperature_c))
             data->sensor_error = true;
@@ -559,7 +552,7 @@ static int update_channel_value(supla_channel_t *channel, struct thermostat_chan
                  aux_sensor_rc);
 
     rc = hvac_controller_update_with_temperatures(&data->controller, measured_temperature_c,
-                                                   measured_aux_temperature_c);
+                                                  measured_aux_temperature_c);
     if (rc != 0)
         ESP_LOGE(TAG, "HVAC controller update failed: %d", rc);
 
@@ -642,8 +635,8 @@ static void thermostat_countdown_timer_event(void *arg)
 static int thermostat_channel_init(supla_channel_t *channel)
 {
     struct thermostat_channel_data *data = supla_channel_get_data(channel);
-    struct thermostat_nvs_state saved_state = {0};
-    struct thermostat_nvs_state default_state = data->nvs_state;
+    struct thermostat_nvs_state     saved_state = { 0 };
+    struct thermostat_nvs_state     default_state = data->nvs_state;
     esp_err_t rc = supla_esp_nvs_channel_state_restore(channel, &saved_state, sizeof(saved_state));
 
     if (rc == ESP_OK &&
@@ -700,16 +693,13 @@ static int thermostat_set_value(supla_channel_t *channel, TSD_SuplaChannelNewVal
     const THVACValue               *value = (const THVACValue *)new_value->value;
     float                           setpoint;
     bool                            cool_mode = data->operation_mode == HVAC_CONTROLLER_MODE_COOL;
-    uint64_t                        selected_setpoint_flag =
-        cool_mode ? SUPLA_HVAC_VALUE_FLAG_SETPOINT_TEMP_COOL_SET :
-                    SUPLA_HVAC_VALUE_FLAG_SETPOINT_TEMP_HEAT_SET;
-    uint64_t                        other_setpoint_flag =
-        cool_mode ? SUPLA_HVAC_VALUE_FLAG_SETPOINT_TEMP_HEAT_SET :
-                    SUPLA_HVAC_VALUE_FLAG_SETPOINT_TEMP_COOL_SET;
-    unsigned char                   selected_mode =
-        cool_mode ? SUPLA_HVAC_MODE_COOL : SUPLA_HVAC_MODE_HEAT;
-    bool                            setpoint_switches_to_manual;
-    int                             rc = SUPLA_RESULTCODE_TRUE;
+    uint64_t selected_setpoint_flag = cool_mode ? SUPLA_HVAC_VALUE_FLAG_SETPOINT_TEMP_COOL_SET :
+                                                  SUPLA_HVAC_VALUE_FLAG_SETPOINT_TEMP_HEAT_SET;
+    uint64_t other_setpoint_flag = cool_mode ? SUPLA_HVAC_VALUE_FLAG_SETPOINT_TEMP_HEAT_SET :
+                                               SUPLA_HVAC_VALUE_FLAG_SETPOINT_TEMP_COOL_SET;
+    unsigned char selected_mode = cool_mode ? SUPLA_HVAC_MODE_COOL : SUPLA_HVAC_MODE_HEAT;
+    bool          setpoint_switches_to_manual;
+    int           rc = SUPLA_RESULTCODE_TRUE;
 
     if (xSemaphoreTake(data->mutex, portMAX_DELAY) != pdTRUE)
         return ESP_FAIL;
@@ -729,8 +719,8 @@ static int thermostat_set_value(supla_channel_t *channel, TSD_SuplaChannelNewVal
     case SUPLA_HVAC_MODE_COOL:
         if (value->Mode != selected_mode) {
             xSemaphoreGive(data->mutex);
-            ESP_LOGE(TAG, "Requested mode %u conflicts with configured subfunction %u",
-                     value->Mode, selected_mode);
+            ESP_LOGE(TAG, "Requested mode %u conflicts with configured subfunction %u", value->Mode,
+                     selected_mode);
             return ESP_ERR_INVALID_ARG;
         }
         break;
@@ -833,11 +823,11 @@ static int thermostat_config_set(supla_channel_t *channel, TSDS_SetChannelConfig
     hvac_config.AuxThermometerChannelNo = aux_thermometer_number;
     hvac_config.AuxThermometerType = data->aux_thermometer_type;
     hvac_config.AvailableAlgorithms = SUPLA_HVAC_ALGORITHM_ON_OFF_SETPOINT_MIDDLE |
-                                     SUPLA_HVAC_ALGORITHM_ON_OFF_SETPOINT_AT_MOST;
-    hvac_config.UsedAlgorithm =
-        data->controller.options.algorithm == HVAC_CONTROLLER_ALGORITHM_ON_OFF_SETPOINT_AT_MOST ?
-            SUPLA_HVAC_ALGORITHM_ON_OFF_SETPOINT_AT_MOST :
-            SUPLA_HVAC_ALGORITHM_ON_OFF_SETPOINT_MIDDLE;
+                                      SUPLA_HVAC_ALGORITHM_ON_OFF_SETPOINT_AT_MOST;
+    hvac_config.UsedAlgorithm = data->controller.options.algorithm ==
+                                        HVAC_CONTROLLER_ALGORITHM_ON_OFF_SETPOINT_AT_MOST ?
+                                    SUPLA_HVAC_ALGORITHM_ON_OFF_SETPOINT_AT_MOST :
+                                    SUPLA_HVAC_ALGORITHM_ON_OFF_SETPOINT_MIDDLE;
     hvac_config.Subfunction = data->operation_mode == HVAC_CONTROLLER_MODE_COOL ?
                                   SUPLA_HVAC_SUBFUNCTION_COOL :
                                   SUPLA_HVAC_SUBFUNCTION_HEAT;
@@ -853,8 +843,7 @@ static int thermostat_config_set(supla_channel_t *channel, TSDS_SetChannelConfig
     hvac_config.OutputValueOnError =
         data->controller.options.output_on_error == HVAC_CONTROLLER_OUTPUT_HEATING ?
             100 :
-            (data->controller.options.output_on_error == HVAC_CONTROLLER_OUTPUT_COOLING ? -100 :
-                                                                                           0);
+            (data->controller.options.output_on_error == HVAC_CONTROLLER_OUTPUT_COOLING ? -100 : 0);
     hvac_config.AntiFreezeAndOverheatProtectionEnabled =
         data->controller.options.freeze_protection_enabled ||
         data->controller.options.heat_protection_enabled;
@@ -862,8 +851,8 @@ static int thermostat_config_set(supla_channel_t *channel, TSDS_SetChannelConfig
     hvac_config.UseSeparateHeatCoolOutputs = 0;
     // hvac_config.ParameterFlags.MainThermometerChannelNoReadonly = 1;
     hvac_config.Temperatures.Index |= TEMPERATURE_HISTERESIS | TEMPERATURE_ROOM_MIN |
-                                     TEMPERATURE_ROOM_MAX | TEMPERATURE_HISTERESIS_MIN |
-                                     TEMPERATURE_HISTERESIS_MAX;
+                                      TEMPERATURE_ROOM_MAX | TEMPERATURE_HISTERESIS_MIN |
+                                      TEMPERATURE_HISTERESIS_MAX;
     hvac_config.Temperatures.Temperature[HVAC_TEMPERATURE_INDEX_HYSTERESIS] =
         temperature_to_protocol(data->controller.options.hysteresis_c);
     hvac_config.Temperatures.Temperature[HVAC_TEMPERATURE_INDEX_ROOM_MIN] =
@@ -947,8 +936,8 @@ static int thermostat_config_set(supla_channel_t *channel, TSDS_SetChannelConfig
         hvac_config.Temperatures.Temperature[HVAC_TEMPERATURE_INDEX_AUX_MAX_SETPOINT] =
             temperature_to_protocol(data->controller.options.aux_max_setpoint_c);
     } else {
-        hvac_config.Temperatures.Index &= ~(TEMPERATURE_AUX_MIN_SETPOINT |
-                                            TEMPERATURE_AUX_MAX_SETPOINT);
+        hvac_config.Temperatures.Index &=
+            ~(TEMPERATURE_AUX_MIN_SETPOINT | TEMPERATURE_AUX_MAX_SETPOINT);
     }
     data->nvs_state.hvac_config = hvac_config;
     data->nvs_state.hvac_config_valid = true;
@@ -1022,10 +1011,10 @@ static int thermostat_schedule_recv(supla_channel_t *channel, TSD_ChannelConfig 
 {
     struct thermostat_channel_data *data = supla_channel_get_data(channel);
     TChannelConfig_WeeklySchedule  *schedule;
-    unsigned char                   expected_config_type =
-        data->operation_mode == HVAC_CONTROLLER_MODE_COOL ?
-            SUPLA_CONFIG_TYPE_ALT_WEEKLY_SCHEDULE : SUPLA_CONFIG_TYPE_WEEKLY_SCHEDULE;
-    int                             rc;
+    unsigned char expected_config_type = data->operation_mode == HVAC_CONTROLLER_MODE_COOL ?
+                                             SUPLA_CONFIG_TYPE_ALT_WEEKLY_SCHEDULE :
+                                             SUPLA_CONFIG_TYPE_WEEKLY_SCHEDULE;
+    int           rc;
 
     ESP_LOGI(TAG, "Received schedule config: type=%d size=%d", config->ConfigType,
              config->ConfigSize);
@@ -1088,9 +1077,9 @@ static int thermostat_schedule_set(supla_channel_t *channel, TSDS_SetChannelConf
 {
     struct thermostat_channel_data *data = supla_channel_get_data(channel);
     esp_err_t                       rc = ESP_OK;
-    unsigned char                   expected_config_type =
-        data->operation_mode == HVAC_CONTROLLER_MODE_COOL ?
-            SUPLA_CONFIG_TYPE_ALT_WEEKLY_SCHEDULE : SUPLA_CONFIG_TYPE_WEEKLY_SCHEDULE;
+    unsigned char expected_config_type = data->operation_mode == HVAC_CONTROLLER_MODE_COOL ?
+                                             SUPLA_CONFIG_TYPE_ALT_WEEKLY_SCHEDULE :
+                                             SUPLA_CONFIG_TYPE_WEEKLY_SCHEDULE;
 
     if (config->ConfigType != expected_config_type)
         return SUPLA_RESULT_FALSE;
@@ -1103,7 +1092,7 @@ static int thermostat_schedule_set(supla_channel_t *channel, TSDS_SetChannelConf
              ++program) {
             data->nvs_state.schedule.Program[program].Mode =
                 data->operation_mode == HVAC_CONTROLLER_MODE_COOL ? SUPLA_HVAC_MODE_COOL :
-                                                                     SUPLA_HVAC_MODE_HEAT;
+                                                                    SUPLA_HVAC_MODE_HEAT;
             float setpoint_c = (program + 1) * 5 + 5;
             if (setpoint_c < data->controller.options.min_setpoint_c)
                 setpoint_c = data->controller.options.min_setpoint_c;
@@ -1184,8 +1173,7 @@ supla_channel_t *supla_thermostat_channel_create(const struct thermostat_channel
         controller_options.max_setpoint_c > HVAC_CONTROLLER_MAX_SETPOINT_C ||
         controller_options.min_setpoint_c >= controller_options.max_setpoint_c ||
         controller_options.supported_modes != HVAC_CONTROLLER_MODE_CAPABILITY_HEAT_COOL ||
-        ((controller_options.temperature_source ==
-              HVAC_CONTROLLER_TEMPERATURE_SOURCE_AUXILIARY ||
+        ((controller_options.temperature_source == HVAC_CONTROLLER_TEMPERATURE_SOURCE_AUXILIARY ||
           controller_options.aux_min_max_enabled) &&
          !config->aux_thermometer_channel) ||
         !thermostat_setpoint_is_valid(config->setpoint_c, controller_options.min_setpoint_c,
@@ -1238,8 +1226,8 @@ supla_channel_t *supla_thermostat_channel_create(const struct thermostat_channel
     controller_hal.context = data;
     controller_hal.read_temperature_c = thermostat_read_temperature_c;
     controller_hal.set_output = thermostat_set_output;
-    controller_hal.read_aux_temperature_c = config->aux_thermometer_channel ?
-                                                thermostat_read_aux_temperature_c : NULL;
+    controller_hal.read_aux_temperature_c =
+        config->aux_thermometer_channel ? thermostat_read_aux_temperature_c : NULL;
 
     if (hvac_controller_init(&data->controller, &controller_hal, &controller_config) != 0) {
         ESP_LOGE(TAG, "Failed to initialize thermostat controller");
