@@ -512,10 +512,12 @@ static int thermostat_set_output(void *context, enum hvac_controller_output outp
             ESP_LOGI(TAG, "ch[%d]: output disabled", channel_id);
             break;
         case HVAC_CONTROLLER_OUTPUT_HEATING:
-            ESP_LOGI(TAG, "ch[%d]: heating enabled", channel_id);
+            ESP_LOGI(TAG, "ch[%d]: heating enabled, setpoint %.2f C", channel_id,
+                     (double)data->controller.heating_setpoint_c);
             break;
         case HVAC_CONTROLLER_OUTPUT_COOLING:
-            ESP_LOGI(TAG, "ch[%d]: cooling enabled", channel_id);
+            ESP_LOGI(TAG, "ch[%d]: cooling enabled, setpoint %.2f C", channel_id,
+                     (double)data->controller.cooling_setpoint_c);
             break;
         default:
             break;
