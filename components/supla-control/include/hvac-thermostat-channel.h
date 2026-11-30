@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 
-#ifndef SUPLA_THERMOSTAT_CHANNEL_H_
-#define SUPLA_THERMOSTAT_CHANNEL_H_
+#ifndef SUPLA_HVAC_THERMOSTAT_CHANNEL_H_
+#define SUPLA_HVAC_THERMOSTAT_CHANNEL_H_
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -22,6 +22,8 @@
  * The main thermometer may be changed by cloud configuration to another
  * registered thermometer channel on the same device.
  * Add the auxiliary thermometer before this channel as well, when configured.
+ * Register an optional HVAC source channel before this channel when assigning
+ * one by default. The source assignment may be changed by cloud configuration.
  * The thermometer channels must be created with
  * supla_thermometer_channel_create(). The relay, fallback thermometer, and
  * channel objects are borrowed and must remain valid until the thermostat
@@ -40,8 +42,8 @@ struct thermostat_channel_config {
     thermometer_t *fallback_thermometer; /**< Optional borrowed fallback for the main sensor. */
     relay_t       *relay;                /**< Heating or cooling relay, borrowed by the channel. */
     unsigned char aux_thermometer_type; /**< SUPLA AuxThermometerType; required with the channel. */
-    struct hvac_controller_options
-        controller_options; /**< Controller options; zero bounds select 0-40 C and zero hysteresis selects 0.5 C. */
+    struct hvac_controller_options controller_options; /**< Controller options. */
+    supla_channel_t *heat_or_cold_source_channel;      /**< Optional HVAC source channel. */
     float setpoint_c; /**< Initial setpoint in degrees Celsius; must be within the configured range. */
     uint32_t poll_interval_ms; /**< Poll interval in milliseconds; 0 selects 10 seconds. */
 };
@@ -88,4 +90,4 @@ int supla_thermostat_channel_set_setpoint(supla_channel_t *channel, float setpoi
  */
 int supla_thermostat_channel_set_enabled(supla_channel_t *channel, bool enabled);
 
-#endif /* SUPLA_THERMOSTAT_CHANNEL_H_ */
+#endif /* SUPLA_HVAC_THERMOSTAT_CHANNEL_H_ */

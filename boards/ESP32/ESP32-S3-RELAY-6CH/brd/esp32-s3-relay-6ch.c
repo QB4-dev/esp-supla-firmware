@@ -8,12 +8,13 @@
 #include <button.h>
 #include <status-led-rgb.h>
 #include <relay-channel.h>
+#include <libsupla/channel.h>
 
 #include <thermometer-channel.h>
 #include <thermometer-dht.h>
 #include <thermometer-link.h>
-#include <thermostat-channel.h>
-#include <thermostat-heat-relay.h>
+#include <hvac-thermostat-channel.h>
+#include <hvac-source-channel.h>
 #include <relay-gpio.h>
 
 static const char *TAG = "BSP";
@@ -44,8 +45,8 @@ static thermometer_dht_t local_thermometer;
 
 #ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
 static supla_channel_t         *board_thermostat_channels[CHANNELS_COUNT];
-static thermostat_heat_relay_t *board_heat_relays[CHANNELS_COUNT];
-static size_t                   board_heat_relay_count;
+static supla_channel_t         *board_hvac_source_channels[CHANNELS_COUNT];
+static size_t                   board_hvac_source_channel_count;
 
 #define THERMOMETERS_COUNT 6
 #define THERMOMETER_SETTINGS_ID "TH"
@@ -159,6 +160,18 @@ static bool channel_uses_heat_output(int channel_index)
 {
     setting_t *mode = channel_setting(channel_index, MODE_SETTING_ID);
     return mode && mode->oneof.val == CHANNEL_MODE_HEATING;
+}
+
+static void cleanup_hvac_source_channels(void)
+{
+    while (board_hvac_source_channel_count > 0) {
+        supla_channel_t *source =
+            board_hvac_source_channels[--board_hvac_source_channel_count];
+        esp_err_t err = hvac_source_channel_delete(source);
+        if (err != ESP_OK)
+            ESP_LOGE(TAG, "Failed to clean up HVAC source channel: %s", esp_err_to_name(err));
+        board_hvac_source_channels[board_hvac_source_channel_count] = NULL;
+    }
 }
 
 static setting_t *thermometer_setting(int thermometer_index, const char *setting_id)
@@ -310,8 +323,7 @@ esp_err_t board_supla_init(supla_dev_t *dev)
 {
     setting_t *led_setting = settings_pack_find(bsp->settings_pack, LED_SETTINGS_GR, "ONLINE");
 #ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
-    supla_channel_t *thermostat_channels[CHANNELS_COUNT] = {};
-    size_t           thermostat_channel_count = 0;
+    supla_channel_t *default_hvac_source_channel = NULL;
 #endif
     struct status_led_rgb_config led_conf = {
         .gpio = GPIO_NUM_38,
@@ -333,6 +345,26 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     err = add_link_thermometers(dev);
     if (err != ESP_OK)
         return err;
+
+    for (int i = 0; i < CHANNELS_COUNT; i++) {
+        if (!channel_uses_heat_output(i))
+            continue;
+
+        const struct hvac_source_channel_config source_config = {
+            .relay = &board_relays[i],
+            .poll_interval_ms = 250,
+        };
+        supla_channel_t *source = hvac_source_channel_create(dev, &source_config);
+        if (!source) {
+            ESP_LOGE(TAG, "Failed to initialize HVAC source channel %d", i + 1);
+            cleanup_hvac_source_channels();
+            return ESP_FAIL;
+        }
+
+        board_hvac_source_channels[board_hvac_source_channel_count++] = source;
+        if (!default_hvac_source_channel)
+            default_hvac_source_channel = source;
+    }
 #endif
 
     const struct relay_channel_config relay_channel_conf = {
@@ -347,28 +379,26 @@ esp_err_t board_supla_init(supla_dev_t *dev)
                 .fallback_thermometer = &local_thermometer.thermometer,
                 .relay = &board_relays[i],
                 .thermometer_channel = local_temp_channel,
+                .heat_or_cold_source_channel = default_hvac_source_channel,
                 .aux_thermometer_type = SUPLA_HVAC_AUX_THERMOMETER_TYPE_NOT_SET,
                 .setpoint_c = 22.0f,
                 .controller_options = { .hysteresis_c = 0.5f },
                 .poll_interval_ms = 1000,
             };
-            supla_channel_t *thermostat_channel = supla_thermostat_channel_create(&thermostat_conf);
+            supla_channel_t *thermostat_channel =
+                supla_thermostat_channel_create(&thermostat_conf);
             if (!thermostat_channel) {
                 ESP_LOGE(TAG, "Failed to create thermostat channel %d", i + 1);
                 return ESP_ERR_NO_MEM;
             }
-
             if (supla_dev_add_channel(dev, thermostat_channel) != SUPLA_RESULT_TRUE) {
                 ESP_LOGE(TAG, "Failed to add thermostat channel %d", i + 1);
                 supla_thermostat_channel_delete(thermostat_channel);
                 return ESP_FAIL;
             }
             board_thermostat_channels[i] = thermostat_channel;
-            thermostat_channels[thermostat_channel_count++] = thermostat_channel;
             continue;
         }
-        if (channel_uses_heat_output(i))
-            continue;
 #endif
         struct relay_channel_config channel_conf = relay_channel_conf;
         channel_conf.relay = &board_relays[i];
@@ -387,31 +417,20 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     }
 
 #ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
-    for (int i = 0; i < CHANNELS_COUNT; i++) {
-        if (!channel_uses_heat_output(i))
-            continue;
-
-        const struct thermostat_heat_relay_config heat_relay_config = {
-            .relay = &board_relays[i],
-            .thermostat_channels = thermostat_channels,
-            .thermostat_count = thermostat_channel_count,
-            .poll_interval_ms = 250,
-        };
-        thermostat_heat_relay_t *heat_relay = thermostat_heat_relay_create(&heat_relay_config);
-        if (!heat_relay) {
-            ESP_LOGE(TAG, "Failed to initialize shared HEAT output %d", i + 1);
-            while (board_heat_relay_count > 0) {
-                thermostat_heat_relay_t *created_heat_relay =
-                    board_heat_relays[--board_heat_relay_count];
-                esp_err_t delete_err = thermostat_heat_relay_delete(created_heat_relay);
-                if (delete_err != ESP_OK)
-                    ESP_LOGE(TAG, "Failed to clean up shared HEAT output: %s",
-                             esp_err_to_name(delete_err));
-                board_heat_relays[board_heat_relay_count] = NULL;
+    for (size_t i = 0; i < board_hvac_source_channel_count; i++) {
+        err = hvac_source_channel_set_enabled(board_hvac_source_channels[i], true);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to enable HVAC source channel %zu: %s", i + 1,
+                     esp_err_to_name(err));
+            for (size_t j = 0; j < board_hvac_source_channel_count; j++) {
+                esp_err_t disable_err =
+                    hvac_source_channel_set_enabled(board_hvac_source_channels[j], false);
+                if (disable_err != ESP_OK)
+                    ESP_LOGE(TAG, "Failed to disable HVAC source channel %zu: %s", j + 1,
+                             esp_err_to_name(disable_err));
             }
-            return ESP_FAIL;
+            return err;
         }
-        board_heat_relays[board_heat_relay_count++] = heat_relay;
     }
 #endif
 
@@ -459,10 +478,10 @@ esp_err_t board_on_config_mode_init(void)
     }
 
 #ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
-    for (size_t i = 0; i < board_heat_relay_count; i++) {
-        esp_err_t rc = thermostat_heat_relay_set_enabled(board_heat_relays[i], false);
+    for (size_t i = 0; i < board_hvac_source_channel_count; i++) {
+        esp_err_t rc = hvac_source_channel_set_enabled(board_hvac_source_channels[i], false);
         if (rc != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to disable shared HEAT output %zu: %s", i + 1,
+            ESP_LOGE(TAG, "Failed to disable HVAC source channel %zu: %s", i + 1,
                      esp_err_to_name(rc));
             if (result == ESP_OK)
                 result = rc;
@@ -478,10 +497,10 @@ esp_err_t board_on_config_mode_exit(void)
 #ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
     esp_err_t result = ESP_OK;
 
-    for (size_t i = 0; i < board_heat_relay_count; i++) {
-        esp_err_t rc = thermostat_heat_relay_set_enabled(board_heat_relays[i], true);
+    for (size_t i = 0; i < board_hvac_source_channel_count; i++) {
+        esp_err_t rc = hvac_source_channel_set_enabled(board_hvac_source_channels[i], true);
         if (rc != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to enable shared HEAT output %zu: %s", i + 1,
+            ESP_LOGE(TAG, "Failed to enable HVAC source channel %zu: %s", i + 1,
                      esp_err_to_name(rc));
             if (result == ESP_OK)
                 result = rc;

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 
-#include "include/thermostat-channel.h"
+#include "include/hvac-thermostat-channel.h"
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
@@ -19,6 +19,7 @@
 #include <esp_timer.h>
 #include <esp-supla.h>
 #include <libsupla/device.h>
+#include <hvac-source-channel.h>
 #include <thermometer-channel.h>
 
 static const char *TAG = "THERMOSTAT";
@@ -69,6 +70,7 @@ struct thermostat_channel_data {
     supla_channel_t            *supla_channel;
     supla_channel_t            *thermometer_channel;
     supla_channel_t            *aux_thermometer_channel;
+    supla_channel_t            *heat_or_cold_source_channel;
     unsigned char               aux_thermometer_type;
     esp_timer_handle_t          timer;
     esp_timer_handle_t          countdown_timer;
@@ -116,6 +118,17 @@ static supla_channel_t *find_thermometer_channel(supla_channel_t *channel,
 
     supla_channel_t *thermometer_channel = supla_dev_get_channel_by_num(device, channel_number);
     return is_thermometer_channel(thermometer_channel) ? thermometer_channel : NULL;
+}
+
+static supla_channel_t *find_heat_or_cold_source_channel(supla_channel_t *channel,
+                                                         unsigned char    channel_number)
+{
+    supla_dev_t *device = supla_channel_get_assigned_device(channel);
+    if (!device)
+        return NULL;
+
+    supla_channel_t *source_channel = supla_dev_get_channel_by_num(device, channel_number);
+    return hvac_source_channel_is_valid(source_channel) ? source_channel : NULL;
 }
 
 static bool is_initialized_thermometer(const thermometer_t *thermometer)
@@ -734,6 +747,34 @@ static int thermostat_channel_init(supla_channel_t *channel)
                  supla_channel_get_assigned_number(channel));
     }
 
+    supla_channel_t *heat_or_cold_source_channel = data->heat_or_cold_source_channel;
+    if (data->nvs_state.hvac_config_valid) {
+        unsigned char source_is_set =
+            data->nvs_state.hvac_config.HeatOrColdSourceSwitchIsSet;
+        if (source_is_set == 1) {
+            supla_channel_t *saved_source_channel = find_heat_or_cold_source_channel(
+                channel, data->nvs_state.hvac_config.HeatOrColdSourceSwitchChannelNo);
+            if (saved_source_channel)
+                heat_or_cold_source_channel = saved_source_channel;
+            else
+                ESP_LOGW(TAG, "ch[%d]: saved HVAC source channel is unavailable; using default",
+                         supla_channel_get_assigned_number(channel));
+        } else if (source_is_set == 0) {
+            heat_or_cold_source_channel = NULL;
+        } else {
+            ESP_LOGW(TAG, "ch[%d]: saved HVAC source assignment is invalid; using default",
+                     supla_channel_get_assigned_number(channel));
+        }
+    }
+
+    rc = hvac_source_channel_move_thermostat(NULL, heat_or_cold_source_channel, channel);
+    if (rc != ESP_OK) {
+        ESP_LOGE(TAG, "ch[%d]: failed to attach thermostat to HVAC source: %s",
+                 supla_channel_get_assigned_number(channel), esp_err_to_name(rc));
+        return rc;
+    }
+    data->heat_or_cold_source_channel = heat_or_cold_source_channel;
+
     if (xSemaphoreTake(data->mutex, portMAX_DELAY) != pdTRUE)
         return ESP_FAIL;
     rc = update_channel_value(channel, data);
@@ -891,6 +932,24 @@ static int thermostat_config_set(supla_channel_t *channel, TSDS_SetChannelConfig
     hvac_config.MainThermometerChannelNo = thermometer_number;
     hvac_config.AuxThermometerChannelNo = aux_thermometer_number;
     hvac_config.AuxThermometerType = data->aux_thermometer_type;
+    hvac_config.HeatOrColdSourceSwitchChannelId = 0;
+    hvac_config.ParameterFlags.HeatOrColdSourceSwitchReadonly = 0;
+    hvac_config.ParameterFlags.HeatOrColdSourceSwitchHidden = 0;
+    if (data->heat_or_cold_source_channel) {
+        int source_number =
+            supla_channel_get_assigned_number(data->heat_or_cold_source_channel);
+        if (!hvac_source_channel_is_valid(data->heat_or_cold_source_channel) ||
+            source_number < 0 || source_number > UINT8_MAX ||
+            supla_channel_get_assigned_device(data->heat_or_cold_source_channel) !=
+                supla_channel_get_assigned_device(channel)) {
+            xSemaphoreGive(data->mutex);
+            ESP_LOGE(TAG, "ch[%d]: invalid HVAC source channel assignment",
+                     supla_channel_get_assigned_number(channel));
+            return SUPLA_RESULTCODE_CHANNEL_CONFLICT;
+        }
+        hvac_config.HeatOrColdSourceSwitchIsSet = 1;
+        hvac_config.HeatOrColdSourceSwitchChannelNo = source_number;
+    }
     hvac_config.AvailableAlgorithms = SUPLA_HVAC_ALGORITHM_ON_OFF_SETPOINT_MIDDLE |
                                       SUPLA_HVAC_ALGORITHM_ON_OFF_SETPOINT_AT_MOST;
     hvac_config.UsedAlgorithm = data->controller.options.algorithm ==
@@ -1054,6 +1113,23 @@ static int thermostat_config_recv(supla_channel_t *channel, TSD_ChannelConfig *c
         return SUPLA_RESULTCODE_CHANNEL_CONFLICT;
     }
 
+    if (hvac_config.HeatOrColdSourceSwitchIsSet > 1) {
+        ESP_LOGE(TAG, "ch[%d]: invalid HVAC source assignment flag",
+                 supla_channel_get_assigned_number(channel));
+        return SUPLA_RESULTCODE_CHANNEL_CONFLICT;
+    }
+    supla_channel_t *heat_or_cold_source_channel = NULL;
+    if (hvac_config.HeatOrColdSourceSwitchIsSet) {
+        heat_or_cold_source_channel = find_heat_or_cold_source_channel(
+            channel, hvac_config.HeatOrColdSourceSwitchChannelNo);
+        if (!heat_or_cold_source_channel) {
+            ESP_LOGE(TAG, "ch[%d]: invalid HVAC source channel %u",
+                     supla_channel_get_assigned_number(channel),
+                     hvac_config.HeatOrColdSourceSwitchChannelNo);
+            return SUPLA_RESULTCODE_CHANNEL_CONFLICT;
+        }
+    }
+
     if (xSemaphoreTake(data->mutex, portMAX_DELAY) != pdTRUE)
         return ESP_FAIL;
     previous_operation_mode = data->operation_mode;
@@ -1066,14 +1142,29 @@ static int thermostat_config_recv(supla_channel_t *channel, TSD_ChannelConfig *c
         hvac_config.Subfunction = data->operation_mode == HVAC_CONTROLLER_MODE_COOL ?
                                       SUPLA_HVAC_SUBFUNCTION_COOL :
                                       SUPLA_HVAC_SUBFUNCTION_HEAT;
-    rc = thermostat_apply_hvac_config(data, &hvac_config);
+    supla_channel_t *previous_source_channel = data->heat_or_cold_source_channel;
+    rc = hvac_source_channel_move_thermostat(previous_source_channel,
+                                             heat_or_cold_source_channel, channel);
     if (rc != ESP_OK) {
         xSemaphoreGive(data->mutex);
+        ESP_LOGE(TAG, "ch[%d]: failed to update HVAC source assignment: %s",
+                 supla_channel_get_assigned_number(channel), esp_err_to_name(rc));
+        return rc;
+    }
+    rc = thermostat_apply_hvac_config(data, &hvac_config);
+    if (rc != ESP_OK) {
+        esp_err_t rollback_rc = hvac_source_channel_move_thermostat(
+            heat_or_cold_source_channel, previous_source_channel, channel);
+        xSemaphoreGive(data->mutex);
+        if (rollback_rc != ESP_OK)
+            ESP_LOGE(TAG, "ch[%d]: failed to restore HVAC source assignment: %s",
+                     supla_channel_get_assigned_number(channel), esp_err_to_name(rollback_rc));
         ESP_LOGE(TAG, "ch[%d]: rejected unsupported or invalid HVAC controller configuration: %s",
                  supla_channel_get_assigned_number(channel), esp_err_to_name(rc));
         return rc;
     }
     data->thermometer_channel = main_thermometer;
+    data->heat_or_cold_source_channel = heat_or_cold_source_channel;
 
     if (previous_operation_mode != data->operation_mode)
         data->nvs_state.schedule_valid = false;
@@ -1246,6 +1337,11 @@ supla_channel_t *supla_thermostat_channel_create(const struct thermostat_channel
          !is_initialized_thermometer(config->fallback_thermometer)) ||
         !is_initialized_relay(config->relay) ||
         !is_thermometer_channel(config->thermometer_channel) ||
+        (config->heat_or_cold_source_channel &&
+         (!hvac_source_channel_is_valid(config->heat_or_cold_source_channel) ||
+          !supla_channel_get_assigned_device(config->heat_or_cold_source_channel) ||
+          supla_channel_get_assigned_device(config->heat_or_cold_source_channel) !=
+              supla_channel_get_assigned_device(config->thermometer_channel))) ||
         !isfinite(controller_options.min_setpoint_c) ||
         !isfinite(controller_options.max_setpoint_c) ||
         controller_options.min_setpoint_c < HVAC_CONTROLLER_MIN_SETPOINT_C ||
@@ -1294,6 +1390,7 @@ supla_channel_t *supla_thermostat_channel_create(const struct thermostat_channel
     data->supla_channel = channel;
     data->thermometer_channel = config->thermometer_channel;
     data->aux_thermometer_channel = config->aux_thermometer_channel;
+    data->heat_or_cold_source_channel = config->heat_or_cold_source_channel;
     data->aux_thermometer_type = config->aux_thermometer_type;
     data->operation_mode = HVAC_CONTROLLER_MODE_HEAT;
 
@@ -1354,6 +1451,17 @@ int supla_thermostat_channel_delete(supla_channel_t *channel)
     data = supla_channel_get_data(channel);
     if (!data)
         return supla_channel_free(channel);
+
+    if (data->heat_or_cold_source_channel && supla_channel_get_assigned_device(channel)) {
+        rc = hvac_source_channel_move_thermostat(
+            data->heat_or_cold_source_channel, NULL, channel);
+        if (rc != ESP_OK) {
+            ESP_LOGE(TAG, "ch[%d]: failed to detach from HVAC source: %s",
+                     supla_channel_get_assigned_number(channel), esp_err_to_name(rc));
+            return rc;
+        }
+        data->heat_or_cold_source_channel = NULL;
+    }
 
     rc = esp_timer_stop(data->timer);
     if (rc != ESP_OK && rc != ESP_ERR_INVALID_STATE)

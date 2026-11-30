@@ -12,7 +12,7 @@
 #include <board.h>
 #include <button.h>
 #include <status-led.h>
-#include <thermostat-channel.h>
+#include <hvac-thermostat-channel.h>
 #include <thermometer-channel.h>
 
 #ifdef CONFIG_BSP_NODE_MCU
