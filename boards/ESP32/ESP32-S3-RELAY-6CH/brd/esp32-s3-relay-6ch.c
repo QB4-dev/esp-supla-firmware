@@ -13,6 +13,7 @@
 #include <thermometer-dht.h>
 #include <thermometer-link.h>
 #include <thermostat-channel.h>
+#include <thermostat-heat-relay.h>
 #include <relay-gpio.h>
 
 static const char *TAG = "BSP";
@@ -42,7 +43,9 @@ static supla_channel_t  *local_temp_channel;
 static thermometer_dht_t local_thermometer;
 
 #ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
-static supla_channel_t *board_thermostat_channels[CHANNELS_COUNT];
+static supla_channel_t         *board_thermostat_channels[CHANNELS_COUNT];
+static thermostat_heat_relay_t *board_heat_relays[CHANNELS_COUNT];
+static size_t                   board_heat_relay_count;
 
 #define THERMOMETERS_COUNT 6
 #define THERMOMETER_SETTINGS_ID "TH"
@@ -50,13 +53,18 @@ static supla_channel_t *board_thermostat_channels[CHANNELS_COUNT];
 #define LINK_SETTING_ID "LINK"
 #define MODE_SETTING_ID "MODE"
 
-enum channel_mode { CHANNEL_MODE_RELAY, CHANNEL_MODE_THERMOSTAT };
+enum channel_mode {
+    CHANNEL_MODE_RELAY, //
+    CHANNEL_MODE_THERMOSTAT,
+    CHANNEL_MODE_HEATING,
+};
 
 static char        thermometer_captions[THERMOMETERS_COUNT][64];
 static char        thermometer_links[THERMOMETERS_COUNT][256];
 static const char *channel_mode_options[] = {
     [CHANNEL_MODE_RELAY] = "RELAY",
     [CHANNEL_MODE_THERMOSTAT] = "THERMOSTAT",
+    [CHANNEL_MODE_HEATING] = "HEATING-CTRL",
     NULL //
 };
 
@@ -145,6 +153,12 @@ static bool channel_uses_thermostat(int channel_index)
 {
     setting_t *mode = channel_setting(channel_index, MODE_SETTING_ID);
     return mode && mode->oneof.val == CHANNEL_MODE_THERMOSTAT;
+}
+
+static bool channel_uses_heat_output(int channel_index)
+{
+    setting_t *mode = channel_setting(channel_index, MODE_SETTING_ID);
+    return mode && mode->oneof.val == CHANNEL_MODE_HEATING;
 }
 
 static setting_t *thermometer_setting(int thermometer_index, const char *setting_id)
@@ -271,7 +285,7 @@ esp_err_t board_early_init(void)
 
     ESP_ERROR_CHECK(button_init(&btn));
     settings_nvs_read(bsp->settings_pack);
-    //settings_pack_print(bsp->settings_pack);
+    settings_pack_print(bsp->settings_pack);
 
     for (int i = 0; i < CHANNELS_COUNT; i++) {
         rc = relay_gpio_init(&board_relays[i], &board_relay_gpio_configs[i]);
@@ -295,6 +309,10 @@ esp_err_t board_early_init(void)
 esp_err_t board_supla_init(supla_dev_t *dev)
 {
     setting_t *led_setting = settings_pack_find(bsp->settings_pack, LED_SETTINGS_GR, "ONLINE");
+#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+    supla_channel_t *thermostat_channels[CHANNELS_COUNT] = {};
+    size_t           thermostat_channel_count = 0;
+#endif
     struct status_led_rgb_config led_conf = {
         .gpio = GPIO_NUM_38,
         .type = LED_MODEL_WS2812,
@@ -346,8 +364,11 @@ esp_err_t board_supla_init(supla_dev_t *dev)
                 return ESP_FAIL;
             }
             board_thermostat_channels[i] = thermostat_channel;
+            thermostat_channels[thermostat_channel_count++] = thermostat_channel;
             continue;
         }
+        if (channel_uses_heat_output(i))
+            continue;
 #endif
         struct relay_channel_config channel_conf = relay_channel_conf;
         channel_conf.relay = &board_relays[i];
@@ -364,6 +385,35 @@ esp_err_t board_supla_init(supla_dev_t *dev)
         }
         board_relay_channels[i] = relay_channel;
     }
+
+#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+    for (int i = 0; i < CHANNELS_COUNT; i++) {
+        if (!channel_uses_heat_output(i))
+            continue;
+
+        const struct thermostat_heat_relay_config heat_relay_config = {
+            .relay = &board_relays[i],
+            .thermostat_channels = thermostat_channels,
+            .thermostat_count = thermostat_channel_count,
+            .poll_interval_ms = 250,
+        };
+        thermostat_heat_relay_t *heat_relay = thermostat_heat_relay_create(&heat_relay_config);
+        if (!heat_relay) {
+            ESP_LOGE(TAG, "Failed to initialize shared HEAT output %d", i + 1);
+            while (board_heat_relay_count > 0) {
+                thermostat_heat_relay_t *created_heat_relay =
+                    board_heat_relays[--board_heat_relay_count];
+                esp_err_t delete_err = thermostat_heat_relay_delete(created_heat_relay);
+                if (delete_err != ESP_OK)
+                    ESP_LOGE(TAG, "Failed to clean up shared HEAT output: %s",
+                             esp_err_to_name(delete_err));
+                board_heat_relays[board_heat_relay_count] = NULL;
+            }
+            return ESP_FAIL;
+        }
+        board_heat_relays[board_heat_relay_count++] = heat_relay;
+    }
+#endif
 
     ESP_LOGI(TAG, "board init completed OK");
     return ESP_OK;
@@ -382,6 +432,8 @@ esp_err_t board_on_config_mode_init(void)
             if (rc != ESP_OK)
                 ESP_LOGE(TAG, "Failed to disable thermostat channel %d: %s", i + 1,
                          esp_err_to_name(rc));
+        } else if (channel_uses_heat_output(i)) {
+            rc = ESP_OK;
         } else
 #endif
         /* Disable relay channel if it exists */
@@ -406,10 +458,37 @@ esp_err_t board_on_config_mode_init(void)
             result = relay_rc;
     }
 
+#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+    for (size_t i = 0; i < board_heat_relay_count; i++) {
+        esp_err_t rc = thermostat_heat_relay_set_enabled(board_heat_relays[i], false);
+        if (rc != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to disable shared HEAT output %zu: %s", i + 1,
+                     esp_err_to_name(rc));
+            if (result == ESP_OK)
+                result = rc;
+        }
+    }
+#endif
+
     return result;
 }
 
 esp_err_t board_on_config_mode_exit(void)
 {
+#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+    esp_err_t result = ESP_OK;
+
+    for (size_t i = 0; i < board_heat_relay_count; i++) {
+        esp_err_t rc = thermostat_heat_relay_set_enabled(board_heat_relays[i], true);
+        if (rc != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to enable shared HEAT output %zu: %s", i + 1,
+                     esp_err_to_name(rc));
+            if (result == ESP_OK)
+                result = rc;
+        }
+    }
+
+    return result;
+#endif
     return ESP_OK;
 }
