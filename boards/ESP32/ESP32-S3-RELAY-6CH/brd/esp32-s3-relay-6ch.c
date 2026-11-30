@@ -1,0 +1,415 @@
+#include <sdkconfig.h>
+#include <stdio.h>
+#include <stdbool.h>
+#include <freertos/FreeRTOS.h>
+#include "freertos/event_groups.h"
+
+#include <board.h>
+#include <button.h>
+#include <status-led-rgb.h>
+#include <relay-channel.h>
+
+#include <thermometer-channel.h>
+#include <thermometer-dht.h>
+#include <thermometer-link.h>
+#include <thermostat-channel.h>
+#include <relay-gpio.h>
+
+static const char *TAG = "BSP";
+
+#define LED_SETTINGS_GR "LED"
+
+static const char *led_state_labels[] = { [0] = "ON", [1] = "OFF", NULL };
+static setting_t   led_settings[] = { { .id = "ONLINE",
+                                        .label = "ONLINE STATE",
+                                        .type = SETTING_TYPE_ONEOF,
+                                        .oneof = { 0, 0, led_state_labels } },
+                                      {} };
+
+#define CHANNELS_COUNT 6
+static relay_t             board_relays[CHANNELS_COUNT];
+static supla_channel_t    *board_relay_channels[CHANNELS_COUNT];
+static relay_gpio_config_t board_relay_gpio_configs[CHANNELS_COUNT] = {
+    { .gpio_num = GPIO_NUM_1, .active_high = true },
+    { .gpio_num = GPIO_NUM_2, .active_high = true },
+    { .gpio_num = GPIO_NUM_41, .active_high = true },
+    { .gpio_num = GPIO_NUM_42, .active_high = true },
+    { .gpio_num = GPIO_NUM_45, .active_high = true },
+    { .gpio_num = GPIO_NUM_46, .active_high = true },
+};
+
+static supla_channel_t  *local_temp_channel;
+static thermometer_dht_t local_thermometer;
+
+#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+static supla_channel_t *board_thermostat_channels[CHANNELS_COUNT];
+
+#define THERMOMETERS_COUNT 6
+#define THERMOMETER_SETTINGS_ID "TH"
+#define CAPTION_SETTING_ID "CAPTION"
+#define LINK_SETTING_ID "LINK"
+#define MODE_SETTING_ID "MODE"
+
+enum channel_mode { CHANNEL_MODE_RELAY, CHANNEL_MODE_THERMOSTAT };
+
+static char        thermometer_captions[THERMOMETERS_COUNT][64];
+static char        thermometer_links[THERMOMETERS_COUNT][256];
+static const char *channel_mode_options[] = {
+    [CHANNEL_MODE_RELAY] = "RELAY",
+    [CHANNEL_MODE_THERMOSTAT] = "THERMOSTAT",
+    NULL //
+};
+
+#define DEFINE_THERMOMETER_SETTINGS(index, number)                  \
+    static setting_t thermometer_##number##_settings[] = {          \
+        { .id = CAPTION_SETTING_ID,                                 \
+          .label = "Caption",                                       \
+          .type = SETTING_TYPE_TEXT,                                \
+          .text = { .val = thermometer_captions[index],             \
+                    .def = "Link " #number,                         \
+                    .len = sizeof(thermometer_captions[index]) } }, \
+        { .id = LINK_SETTING_ID,                                    \
+          .label = "Link",                                          \
+          .type = SETTING_TYPE_TEXT,                                \
+          .text = { .val = thermometer_links[index],                \
+                    .def = "",                                      \
+                    .len = sizeof(thermometer_links[index]) } },    \
+        {}                                                          \
+    }
+
+#define DEFINE_CHANNEL_SETTINGS(number)                                                           \
+    static setting_t channel_##number##_settings[] = { { .id = MODE_SETTING_ID,                   \
+                                                         .label = "Mode",                         \
+                                                         .type = SETTING_TYPE_ONEOF,              \
+                                                         .oneof = { .val = CHANNEL_MODE_RELAY,    \
+                                                                    .def = CHANNEL_MODE_RELAY,    \
+                                                                    .options =                    \
+                                                                        channel_mode_options } }, \
+                                                       {} }
+
+DEFINE_THERMOMETER_SETTINGS(0, 1);
+DEFINE_THERMOMETER_SETTINGS(1, 2);
+DEFINE_THERMOMETER_SETTINGS(2, 3);
+DEFINE_THERMOMETER_SETTINGS(3, 4);
+DEFINE_THERMOMETER_SETTINGS(4, 5);
+DEFINE_THERMOMETER_SETTINGS(5, 6);
+
+DEFINE_CHANNEL_SETTINGS(1);
+DEFINE_CHANNEL_SETTINGS(2);
+DEFINE_CHANNEL_SETTINGS(3);
+DEFINE_CHANNEL_SETTINGS(4);
+DEFINE_CHANNEL_SETTINGS(5);
+DEFINE_CHANNEL_SETTINGS(6);
+
+#define THERMOMETER_SETTINGS_GROUP(number)   \
+    { .id = THERMOMETER_SETTINGS_ID #number, \
+      .label = "Thermometer " #number,       \
+      .settings = thermometer_##number##_settings }
+
+#define CHANNEL_SETTINGS_GROUP(number) \
+    { .id = "CH" #number, .label = "Channel " #number, .settings = channel_##number##_settings }
+
+static const settings_group_t board_settings_pack[] = {
+    { .id = LED_SETTINGS_GR, .label = "Led settings", .settings = led_settings },
+    THERMOMETER_SETTINGS_GROUP(1),
+    THERMOMETER_SETTINGS_GROUP(2),
+    THERMOMETER_SETTINGS_GROUP(3),
+    THERMOMETER_SETTINGS_GROUP(4),
+    THERMOMETER_SETTINGS_GROUP(5),
+    THERMOMETER_SETTINGS_GROUP(6),
+    CHANNEL_SETTINGS_GROUP(1),
+    CHANNEL_SETTINGS_GROUP(2),
+    CHANNEL_SETTINGS_GROUP(3),
+    CHANNEL_SETTINGS_GROUP(4),
+    CHANNEL_SETTINGS_GROUP(5),
+    CHANNEL_SETTINGS_GROUP(6),
+    {},
+};
+
+static const char *const channel_group_ids[CHANNELS_COUNT] = {
+    "CH1", "CH2", "CH3", "CH4", "CH5", "CH6",
+};
+
+static const char *const thermometer_group_ids[THERMOMETERS_COUNT] = {
+    "TH1", "TH2", "TH3", "TH4", "TH5", "TH6",
+};
+
+static thermometer_link_t link_thermometers[THERMOMETERS_COUNT];
+
+static setting_t *channel_setting(int channel_index, const char *setting_id)
+{
+    return settings_pack_find(bsp->settings_pack, channel_group_ids[channel_index], setting_id);
+}
+
+static bool channel_uses_thermostat(int channel_index)
+{
+    setting_t *mode = channel_setting(channel_index, MODE_SETTING_ID);
+    return mode && mode->oneof.val == CHANNEL_MODE_THERMOSTAT;
+}
+
+static setting_t *thermometer_setting(int thermometer_index, const char *setting_id)
+{
+    return settings_pack_find(bsp->settings_pack, thermometer_group_ids[thermometer_index],
+                              setting_id);
+}
+
+#else
+static const settings_group_t board_settings_pack[] = {
+    { .id = LED_SETTINGS_GR, .label = "Led settings", .settings = led_settings },
+    {},
+};
+#endif
+
+static bsp_t brd_esp32s3_relay_6ch = {
+    .id = "ESP32-S3-RELAY-6CH",
+    .ver = "1.0",
+    .settings_pack = board_settings_pack,
+};
+
+bsp_t *const bsp = &brd_esp32s3_relay_6ch;
+
+static supla_status_led_rgb_t status_led;
+
+static void button_cb(button_t *btn, button_state_t state)
+{
+    EventBits_t bits = device_get_event_bits();
+    switch (state) {
+    case BUTTON_CLICKED:
+        ESP_LOGI(TAG, "btn clicked");
+        break;
+    case BUTTON_PRESSED_LONG:
+        ESP_LOGI(TAG, "btn pressed long");
+        if (!(bits & DEVICE_CONFIG_EVENT_BIT))
+            device_init_config();
+        else
+            device_exit_config();
+        break;
+    default:
+        break;
+    }
+}
+
+static button_t btn = { .gpio = GPIO_NUM_0, .callback = button_cb };
+
+static esp_err_t add_local_thermometer(supla_dev_t *dev)
+{
+    esp_err_t err = thermometer_dht_init(&local_thermometer, DHT_TYPE_AM2301, GPIO_NUM_9);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to initialize local DHT thermometer: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    const struct thermometer_channel_config local_thermometer_config = {
+        .thermometer = &local_thermometer.thermometer,
+        .default_caption = "DHT",
+        .include_humidity = true,
+    };
+    local_temp_channel = supla_thermometer_channel_create(&local_thermometer_config);
+    if (!local_temp_channel) {
+        ESP_LOGE(TAG, "Failed to create local thermometer channel");
+        thermometer_dht_deinit(&local_thermometer);
+        return ESP_ERR_NO_MEM;
+    }
+    if (supla_dev_add_channel(dev, local_temp_channel) != SUPLA_RESULT_TRUE) {
+        ESP_LOGE(TAG, "Failed to add local thermometer channel");
+        supla_thermometer_channel_delete(local_temp_channel);
+        local_temp_channel = NULL;
+        thermometer_dht_deinit(&local_thermometer);
+        return ESP_FAIL;
+    }
+
+    return ESP_OK;
+}
+
+#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+static esp_err_t add_link_thermometers(supla_dev_t *dev)
+{
+    for (int i = 0; i < THERMOMETERS_COUNT; i++) {
+        setting_t *link_setting = thermometer_setting(i, LINK_SETTING_ID);
+        if (!link_setting || !link_setting->text.val || !link_setting->text.val[0])
+            continue;
+
+        const struct thermometer_link_config link_config = {
+            .url = link_setting->text.val,
+            .poll_interval_ms = 10000,
+        };
+        esp_err_t err = thermometer_link_init(&link_thermometers[i], &link_config);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to initialize linked thermometer %d: %s", i + 1,
+                     esp_err_to_name(err));
+            return err;
+        }
+
+        setting_t *caption_setting = thermometer_setting(i, CAPTION_SETTING_ID);
+        const struct thermometer_channel_config channel_config = {
+            .thermometer = &link_thermometers[i].thermometer,
+            .default_caption =
+                caption_setting && caption_setting->text.val[0] ? caption_setting->text.val : NULL,
+            .poll_interval_ms = 10000,
+        };
+        supla_channel_t *channel = supla_thermometer_channel_create(&channel_config);
+        if (!channel) {
+            ESP_LOGE(TAG, "Failed to create linked thermometer channel %d", i + 1);
+            thermometer_link_deinit(&link_thermometers[i]);
+            return ESP_ERR_NO_MEM;
+        }
+        if (supla_dev_add_channel(dev, channel) != SUPLA_RESULT_TRUE) {
+            ESP_LOGE(TAG, "Failed to add linked thermometer channel %d", i + 1);
+            supla_thermometer_channel_delete(channel);
+            thermometer_link_deinit(&link_thermometers[i]);
+            return ESP_FAIL;
+        }
+    }
+
+    return ESP_OK;
+}
+#endif
+
+esp_err_t board_early_init(void)
+{
+    esp_err_t rc;
+
+    ESP_ERROR_CHECK(button_init(&btn));
+    settings_nvs_read(bsp->settings_pack);
+    //settings_pack_print(bsp->settings_pack);
+
+    for (int i = 0; i < CHANNELS_COUNT; i++) {
+        rc = relay_gpio_init(&board_relays[i], &board_relay_gpio_configs[i]);
+        if (rc != ESP_OK) {
+            while (i > 0) {
+                i--;
+                relay_deinit(&board_relays[i]);
+            }
+            return rc;
+        }
+    }
+#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+    for (int i = 0; i < THERMOMETERS_COUNT; i++) {
+        thermometer_captions[i][sizeof(thermometer_captions[i]) - 1] = '\0';
+        thermometer_links[i][sizeof(thermometer_links[i]) - 1] = '\0';
+    }
+#endif
+    return ESP_OK;
+}
+
+esp_err_t board_supla_init(supla_dev_t *dev)
+{
+    setting_t *led_setting = settings_pack_find(bsp->settings_pack, LED_SETTINGS_GR, "ONLINE");
+    struct status_led_rgb_config led_conf = {
+        .gpio = GPIO_NUM_38,
+        .type = LED_MODEL_WS2812,
+        .pixel_format = LED_STRIP_COLOR_COMPONENT_FMT_RGB,
+        .color = { .g = 0xff },
+        .online_set = led_setting ? led_setting->boolean.val : false,
+    };
+
+    status_led = supla_status_led_rgb_init(dev, &led_conf);
+    if (!status_led)
+        return ESP_FAIL;
+
+    esp_err_t err = add_local_thermometer(dev);
+    if (err != ESP_OK)
+        return err;
+
+#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+    err = add_link_thermometers(dev);
+    if (err != ESP_OK)
+        return err;
+#endif
+
+    const struct relay_channel_config relay_channel_conf = {
+        .default_function = SUPLA_CHANNELFNC_POWERSWITCH,
+        .supported_functions = RELAY_CH_SUPPORTED_FUNC_BITS,
+    };
+
+    for (int i = 0; i < CHANNELS_COUNT; i++) {
+#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+        if (channel_uses_thermostat(i)) {
+            struct thermostat_channel_config thermostat_conf = {
+                .fallback_thermometer = &local_thermometer.thermometer,
+                .relay = &board_relays[i],
+                .thermometer_channel = local_temp_channel,
+                .aux_thermometer_type = SUPLA_HVAC_AUX_THERMOMETER_TYPE_NOT_SET,
+                .setpoint_c = 22.0f,
+                .controller_options = { .hysteresis_c = 0.5f },
+                .poll_interval_ms = 1000,
+            };
+            supla_channel_t *thermostat_channel = supla_thermostat_channel_create(&thermostat_conf);
+            if (!thermostat_channel) {
+                ESP_LOGE(TAG, "Failed to create thermostat channel %d", i + 1);
+                return ESP_ERR_NO_MEM;
+            }
+
+            if (supla_dev_add_channel(dev, thermostat_channel) != SUPLA_RESULT_TRUE) {
+                ESP_LOGE(TAG, "Failed to add thermostat channel %d", i + 1);
+                supla_thermostat_channel_delete(thermostat_channel);
+                return ESP_FAIL;
+            }
+            board_thermostat_channels[i] = thermostat_channel;
+            continue;
+        }
+#endif
+        struct relay_channel_config channel_conf = relay_channel_conf;
+        channel_conf.relay = &board_relays[i];
+
+        supla_channel_t *relay_channel = supla_relay_channel_create(&channel_conf);
+        if (!relay_channel) {
+            ESP_LOGE(TAG, "Failed to create relay channel %d", i + 1);
+            return ESP_ERR_NO_MEM;
+        }
+        if (supla_dev_add_channel(dev, relay_channel) != SUPLA_RESULT_TRUE) {
+            ESP_LOGE(TAG, "Failed to add relay channel %d", i + 1);
+            supla_relay_channel_delete(relay_channel);
+            return ESP_FAIL;
+        }
+        board_relay_channels[i] = relay_channel;
+    }
+
+    ESP_LOGI(TAG, "board init completed OK");
+    return ESP_OK;
+}
+
+esp_err_t board_on_config_mode_init(void)
+{
+    esp_err_t result = ESP_OK;
+
+    for (int i = 0; i < CHANNELS_COUNT; i++) {
+        esp_err_t rc;
+#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+        /* Disable thermostat channel if it exists */
+        if (board_thermostat_channels[i]) {
+            rc = supla_thermostat_channel_set_enabled(board_thermostat_channels[i], false);
+            if (rc != ESP_OK)
+                ESP_LOGE(TAG, "Failed to disable thermostat channel %d: %s", i + 1,
+                         esp_err_to_name(rc));
+        } else
+#endif
+        /* Disable relay channel if it exists */
+        {
+            TRelayChannel_Value relay_value = {};
+            if (board_relay_channels[i])
+                rc = supla_relay_channel_set_local(board_relay_channels[i], &relay_value);
+            else
+                rc = ESP_ERR_INVALID_STATE;
+            if (rc != ESP_OK)
+                ESP_LOGE(TAG, "Failed to disable relay channel %d: %s", i + 1, esp_err_to_name(rc));
+        }
+
+        /* Force the relay output off regardless of the channel state */
+        esp_err_t relay_rc = relay_off(&board_relays[i]);
+        if (relay_rc != ESP_OK)
+            ESP_LOGE(TAG, "Failed to force output %d off: %s", i + 1, esp_err_to_name(relay_rc));
+
+        if (result == ESP_OK && rc != ESP_OK)
+            result = rc;
+        if (result == ESP_OK && relay_rc != ESP_OK)
+            result = relay_rc;
+    }
+
+    return result;
+}
+
+esp_err_t board_on_config_mode_exit(void)
+{
+    return ESP_OK;
+}

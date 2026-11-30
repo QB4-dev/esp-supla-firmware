@@ -1,0 +1,18 @@
+[submodule "components/esp-idf-lib"]
+	path = components/esp-idf-lib
+	url = https://github.com/UncleRus/esp-idf-lib
+[submodule "components/esp-libsupla"]
+	path = components/esp-libsupla
+	url = https://github.com/QB4-dev/esp-libsupla
+[submodule "components/esp_http_server_utils"]
+	path = components/esp_http_server_utils
+	url = https://github.com/QB4-dev/esp_http_server_utils
+[submodule "components/esp-tuya-mcu"]
+	path = components/esp-tuya-mcu
+	url = https://github.com/QB4-dev/esp-tuya-mcu
+[submodule "components/nvs-settings"]
+	path = components/nvs-settings
+	url = https://github.com/QB4-dev/nvs-settings
+[submodule "components/esp-lampsmart-ble"]
+	path = components/esp-lampsmart-ble
+	url = https://github.com/QB4-dev/esp-lampsmart-ble
