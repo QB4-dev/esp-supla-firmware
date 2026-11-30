@@ -34,12 +34,36 @@ struct hvac_source_channel {
     SemaphoreHandle_t              mutex;
     bool                           enabled;
     bool                           relay_state;
+    bool                           relay_value_valid;
+    bool                           reported_relay_state;
 };
 
 static bool is_initialized_relay(const relay_t *relay)
 {
     return relay && relay->initialized && relay->backend && relay->backend->set_state &&
            relay->backend->get_state;
+}
+
+static int hvac_source_channel_id(const hvac_source_channel_t *source)
+{
+    return source && source->channel ? supla_channel_get_assigned_number(source->channel) : -1;
+}
+
+static esp_err_t hvac_source_channel_publish_relay_state_locked(hvac_source_channel_t *source,
+                                                                bool                   force)
+{
+    if (!force && source->relay_value_valid && source->reported_relay_state == source->relay_state)
+        return ESP_OK;
+
+    TRelayChannel_Value relay_value = { .hi = source->relay_state ? 1 : 0 };
+    if (supla_channel_set_relay_value(source->channel, &relay_value) != SUPLA_RESULT_TRUE) {
+        ESP_LOGE(TAG, "ch[%d]: failed to publish relay value", hvac_source_channel_id(source));
+        return ESP_FAIL;
+    }
+
+    source->reported_relay_state = source->relay_state;
+    source->relay_value_valid = true;
+    return ESP_OK;
 }
 
 static esp_err_t hvac_source_channel_refresh_locked(hvac_source_channel_t *source)
@@ -51,7 +75,8 @@ static esp_err_t hvac_source_channel_refresh_locked(hvac_source_channel_t *sourc
         THVACValue value = {};
         int        rc = supla_channel_get_value(thermostat->channel, &value, sizeof(value));
         if (rc != SUPLA_RESULT_TRUE) {
-            ESP_LOGE(TAG, "Failed to read thermostat channel %d value: %d",
+            ESP_LOGE(TAG, "ch[%d]: failed to read thermostat channel %d value: %d",
+                     hvac_source_channel_id(source),
                      supla_channel_get_assigned_number(thermostat->channel), rc);
             return ESP_FAIL;
         }
@@ -59,17 +84,19 @@ static esp_err_t hvac_source_channel_refresh_locked(hvac_source_channel_t *sourc
     }
 
     if (any_heating == source->relay_state)
-        return ESP_OK;
+        return hvac_source_channel_publish_relay_state_locked(source, false);
 
     esp_err_t err = relay_set_state(source->relay, any_heating);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to set HVAC source relay: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "ch[%d]: failed to set relay: %s", hvac_source_channel_id(source),
+                 esp_err_to_name(err));
         return err;
     }
 
     source->relay_state = any_heating;
-    ESP_LOGI(TAG, "HVAC source relay %s", any_heating ? "enabled" : "disabled");
-    return ESP_OK;
+    ESP_LOGI(TAG, "ch[%d]: relay %s", hvac_source_channel_id(source),
+             any_heating ? "ON" : "OFF");
+    return hvac_source_channel_publish_relay_state_locked(source, false);
 }
 
 static hvac_source_channel_t *hvac_source_channel_from_channel(supla_channel_t *channel)
@@ -117,8 +144,8 @@ static void refresh_after_thermostat_move_locked(hvac_source_channel_t *source)
     if (source && source->enabled) {
         esp_err_t err = hvac_source_channel_refresh_locked(source);
         if (err != ESP_OK)
-            ESP_LOGE(TAG, "Failed to refresh HVAC source after thermostat reassignment: %s",
-                     esp_err_to_name(err));
+            ESP_LOGE(TAG, "ch[%d]: failed to refresh after thermostat reassignment: %s",
+                     hvac_source_channel_id(source), esp_err_to_name(err));
     }
 }
 
@@ -231,14 +258,15 @@ static void hvac_source_channel_poll(void *arg)
     hvac_source_channel_t *source = arg;
 
     if (xSemaphoreTake(source->mutex, portMAX_DELAY) != pdTRUE) {
-        ESP_LOGE(TAG, "Failed to lock HVAC source state");
+        ESP_LOGE(TAG, "ch[%d]: failed to lock source state", hvac_source_channel_id(source));
         return;
     }
 
     if (source->enabled) {
         esp_err_t err = hvac_source_channel_refresh_locked(source);
         if (err != ESP_OK)
-            ESP_LOGE(TAG, "Failed to update HVAC source relay: %s", esp_err_to_name(err));
+            ESP_LOGE(TAG, "ch[%d]: failed to update relay: %s", hvac_source_channel_id(source),
+                     esp_err_to_name(err));
     }
 
     xSemaphoreGive(source->mutex);
@@ -311,7 +339,8 @@ supla_channel_t *hvac_source_channel_create(supla_dev_t                         
     source->channel = channel;
     supla_channel_set_data(channel, source);
     if (supla_dev_add_channel(dev, channel) != SUPLA_RESULT_TRUE) {
-        ESP_LOGE(TAG, "Failed to register HVAC source SUPLA channel");
+        ESP_LOGE(TAG, "ch[%d]: failed to register SUPLA channel",
+                 supla_channel_get_assigned_number(channel));
         supla_channel_set_data(channel, NULL);
         supla_channel_free(channel);
         esp_timer_delete(source->timer);
@@ -345,18 +374,24 @@ esp_err_t hvac_source_channel_set_enabled(supla_channel_t *source_channel, bool 
         if (stop_err == ESP_ERR_INVALID_STATE)
             stop_err = ESP_OK;
         if (stop_err != ESP_OK)
-            ESP_LOGE(TAG, "Failed to stop polling timer: %s", esp_err_to_name(stop_err));
+            ESP_LOGE(TAG, "ch[%d]: failed to stop polling timer: %s",
+                     hvac_source_channel_id(source), esp_err_to_name(stop_err));
         esp_err_t relay_err = relay_off(source->relay);
         if (relay_err == ESP_OK) {
             if (source->relay_state)
-                ESP_LOGI(TAG, "HVAC source relay disabled");
+                ESP_LOGI(TAG, "ch[%d]: relay OFF", hvac_source_channel_id(source));
             source->relay_state = false;
         } else {
-            ESP_LOGE(TAG, "Failed to turn off HVAC source relay: %s", esp_err_to_name(relay_err));
+            ESP_LOGE(TAG, "ch[%d]: failed to turn off relay: %s", hvac_source_channel_id(source),
+                     esp_err_to_name(relay_err));
         }
-        err = stop_err != ESP_OK ? stop_err : relay_err;
+        esp_err_t publish_err = relay_err == ESP_OK ?
+                                    hvac_source_channel_publish_relay_state_locked(source, true) :
+                                    ESP_OK;
+        err = stop_err != ESP_OK ? stop_err : (relay_err != ESP_OK ? relay_err : publish_err);
     } else {
         source->enabled = true;
+        source->relay_value_valid = false;
         err = hvac_source_channel_refresh_locked(source);
         if (err == ESP_OK)
             err =
@@ -365,16 +400,23 @@ esp_err_t hvac_source_channel_set_enabled(supla_channel_t *source_channel, bool 
             source->enabled = false;
             esp_timer_stop(source->timer);
             esp_err_t relay_err = relay_off(source->relay);
-            if (relay_err == ESP_OK)
+            if (relay_err == ESP_OK) {
                 source->relay_state = false;
-            else
-                ESP_LOGE(TAG, "Failed to turn off HVAC source relay: %s",
-                         esp_err_to_name(relay_err));
+                esp_err_t publish_err =
+                    hvac_source_channel_publish_relay_state_locked(source, true);
+                if (publish_err != ESP_OK)
+                    ESP_LOGE(TAG, "ch[%d]: failed to publish disabled relay state: %s",
+                             hvac_source_channel_id(source), esp_err_to_name(publish_err));
+            } else {
+                ESP_LOGE(TAG, "ch[%d]: failed to turn off relay: %s",
+                         hvac_source_channel_id(source), esp_err_to_name(relay_err));
+            }
         }
     }
 
     if (err == ESP_OK && state_changed)
-        ESP_LOGI(TAG, "HVAC source polling %s", enabled ? "enabled" : "disabled");
+        ESP_LOGI(TAG, "ch[%d]: polling %s", hvac_source_channel_id(source),
+                 enabled ? "enabled" : "disabled");
 
     xSemaphoreGive(source->mutex);
     return err;
