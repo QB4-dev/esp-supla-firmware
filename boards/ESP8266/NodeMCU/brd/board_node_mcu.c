@@ -26,7 +26,10 @@ static setting_t out_settings[] = {
     { .id = "COLOR",
       .label = "MANUAL COLOR",
       .type = SETTING_TYPE_COLOR,
-      .color = { { 0xFF, 0xFF, 0xFF } } },
+      .color = {
+          .val = { .r = 0xFF, .g = 0xFF, .b = 0xFF },
+          .def = { .r = 0xFF, .g = 0xFF, .b = 0xFF },
+      } },
     {} //last element
 };
 

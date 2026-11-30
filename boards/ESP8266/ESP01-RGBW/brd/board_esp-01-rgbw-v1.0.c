@@ -58,7 +58,10 @@ static setting_t color_settings[] = {
     { .id = "COLOR",
       .label = "MANUAL COLOR",
       .type = SETTING_TYPE_COLOR,
-      .color = { { 0xFF, 0xFF, 0xFF } } },
+      .color = {
+          .val = { .r = 0xFF, .g = 0xFF, .b = 0xFF },
+          .def = { .r = 0xFF, .g = 0xFF, .b = 0xFF },
+      } },
     {} //last element
 };
 
@@ -111,9 +114,9 @@ static void button_cb(button_t *btn, button_state_t state)
             brightness_step++;
             rgbw->brightness = brightness_steps[brightness_step % sizeof(brightness_steps)];
             rgbw->colorBrightness = brightness_steps[brightness_step % sizeof(brightness_steps)];
-            rgbw->R = manual_color ? manual_color->color.r : 0xFF;
-            rgbw->G = manual_color ? manual_color->color.g : 0xFF;
-            rgbw->B = manual_color ? manual_color->color.b : 0xFF;
+            rgbw->R = manual_color ? manual_color->color.val.r : 0xFF;
+            rgbw->G = manual_color ? manual_color->color.val.g : 0xFF;
+            rgbw->B = manual_color ? manual_color->color.val.b : 0xFF;
             rgbw->whiteTemperature = manual_cct->num.val;
 
             pca9632_channel_set_value(rgbw_channel, &new_value);
