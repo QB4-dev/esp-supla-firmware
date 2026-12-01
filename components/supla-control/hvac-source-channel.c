@@ -170,11 +170,12 @@ esp_err_t hvac_source_channel_move_thermostat(supla_channel_t *old_source_channe
         (new_source_channel && supla_channel_get_assigned_device(new_source_channel) != device))
         return ESP_ERR_INVALID_STATE;
     if ((old_source && supla_channel_get_assigned_number(old_source->channel) < 0) ||
-        (new_source && supla_channel_get_assigned_number(new_source->channel) < 0) ||
-        (old_source && new_source && old_source == new_source))
+        (new_source && supla_channel_get_assigned_number(new_source->channel) < 0))
         return ESP_ERR_INVALID_STATE;
     if (old_source_channel == new_source_channel)
         return ESP_OK;
+    if (old_source && new_source && old_source == new_source)
+        return ESP_ERR_INVALID_STATE;
 
     if (new_source) {
         new_link = calloc(1, sizeof(*new_link));

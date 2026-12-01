@@ -79,6 +79,7 @@ struct thermostat_channel_data {
     uint32_t                    seconds_left;
     struct thermostat_nvs_state nvs_state;
     bool                        sensor_error;
+    bool                        main_sensor_error;
     bool                        clock_error;
 };
 
@@ -476,21 +477,25 @@ static bool thermostat_nvs_state_is_valid(const struct thermostat_nvs_state *sta
     return true;
 }
 
-static int thermostat_read_temperature_c(void *context, float *temperature_c)
+static int thermostat_read_temperature(struct thermostat_channel_data *data, float *temperature_c,
+                                       int *primary_error)
 {
-    struct thermostat_channel_data *data = context;
-    int rc = supla_thermometer_channel_get_local(data->thermometer_channel, temperature_c, NULL);
+    int rc;
+
+    if (primary_error)
+        *primary_error = 0;
+    rc = supla_thermometer_channel_get_local(data->thermometer_channel, temperature_c, NULL);
+    if (rc != ESP_OK && primary_error)
+        *primary_error = rc;
     if (rc == ESP_OK || !data->fallback_thermometer)
         return rc;
 
-    int fallback_rc = thermometer_read(data->fallback_thermometer, temperature_c);
-    if (fallback_rc == ESP_OK)
-        ESP_LOGW(TAG, "ch[%d]: main thermometer unavailable (%s); using fallback thermometer",
-                 thermostat_channel_id(data), esp_err_to_name(rc));
-    else
-        ESP_LOGE(TAG, "ch[%d]: main thermometer failed (%s); fallback failed (%s)",
-                 thermostat_channel_id(data), esp_err_to_name(rc), esp_err_to_name(fallback_rc));
-    return fallback_rc;
+    return thermometer_read(data->fallback_thermometer, temperature_c);
+}
+
+static int thermostat_read_temperature_c(void *context, float *temperature_c)
+{
+    return thermostat_read_temperature(context, temperature_c, NULL);
 }
 
 static int thermostat_read_aux_temperature_c(void *context, float *temperature_c)
@@ -551,13 +556,19 @@ static int update_channel_value(supla_channel_t *channel, struct thermostat_chan
                                           SUPLA_HVAC_MODE_COOL :
                                           SUPLA_HVAC_MODE_HEAT;
     bool target_enabled = data->nvs_state.manual_enabled && !data->nvs_state.weekly_schedule;
+    bool previous_main_sensor_error = data->main_sensor_error;
+    bool main_sensor_error;
+    int  primary_sensor_rc;
     int  sensor_rc;
     int  aux_sensor_rc = 0;
     bool aux_sensor_required;
     int  rc;
 
-    sensor_rc = thermostat_read_temperature_c(data, &measured_temperature_c);
-    data->sensor_error = sensor_rc != 0 || !isfinite(measured_temperature_c);
+    sensor_rc = thermostat_read_temperature(data, &measured_temperature_c, &primary_sensor_rc);
+    main_sensor_error = primary_sensor_rc != 0 || sensor_rc != 0 ||
+                        !isfinite(measured_temperature_c);
+    data->main_sensor_error = main_sensor_error;
+    data->sensor_error = main_sensor_error;
     aux_sensor_required = data->controller.options.temperature_source ==
                               HVAC_CONTROLLER_TEMPERATURE_SOURCE_AUXILIARY ||
                           data->controller.options.aux_min_max_enabled;
@@ -568,6 +579,31 @@ static int update_channel_value(supla_channel_t *channel, struct thermostat_chan
                             ESP_ERR_NOT_SUPPORTED;
         if (aux_sensor_rc != 0 || !isfinite(measured_aux_temperature_c))
             data->sensor_error = true;
+    }
+    if (main_sensor_error && !previous_main_sensor_error) {
+        int channel_id = supla_channel_get_assigned_number(channel);
+        if (primary_sensor_rc != 0 && sensor_rc == ESP_OK &&
+            isfinite(measured_temperature_c)) {
+            ESP_LOGW(TAG, "ch[%d]: main thermometer unavailable (%s); using fallback (%.2f C)",
+                     channel_id, esp_err_to_name(primary_sensor_rc),
+                     (double)measured_temperature_c);
+        } else if (primary_sensor_rc != 0 && sensor_rc != ESP_OK) {
+            if (data->fallback_thermometer)
+                ESP_LOGE(TAG, "ch[%d]: main thermometer failed (%s); fallback failed (%s)",
+                         channel_id, esp_err_to_name(primary_sensor_rc),
+                         esp_err_to_name(sensor_rc));
+            else
+                ESP_LOGE(TAG, "ch[%d]: main thermometer failed (%s); no fallback configured",
+                         channel_id, esp_err_to_name(primary_sensor_rc));
+        } else if (sensor_rc != ESP_OK) {
+            ESP_LOGE(TAG, "ch[%d]: thermometer read failed: %s", channel_id,
+                     esp_err_to_name(sensor_rc));
+        } else {
+            ESP_LOGE(TAG, "ch[%d]: thermometer returned an invalid temperature", channel_id);
+        }
+    } else if (!main_sensor_error && previous_main_sensor_error) {
+        ESP_LOGI(TAG, "ch[%d]: main thermometer read recovered",
+                 supla_channel_get_assigned_number(channel));
     }
     data->clock_error = false;
     if (data->nvs_state.weekly_schedule) {
@@ -602,13 +638,6 @@ static int update_channel_value(supla_channel_t *channel, struct thermostat_chan
                                   target_enabled ? data->operation_mode : HVAC_CONTROLLER_MODE_OFF);
     if (rc != 0)
         return ESP_ERR_INVALID_ARG;
-    if (sensor_rc != 0) {
-        ESP_LOGE(TAG, "ch[%d]: thermometer read failed: %d",
-                 supla_channel_get_assigned_number(channel), sensor_rc);
-    } else if (!isfinite(measured_temperature_c)) {
-        ESP_LOGE(TAG, "ch[%d]: thermometer returned an invalid temperature: %.2f C",
-                 supla_channel_get_assigned_number(channel), (double)measured_temperature_c);
-    }
     if (aux_sensor_required && (aux_sensor_rc != 0 || !isfinite(measured_aux_temperature_c)))
         ESP_LOGE(TAG, "ch[%d]: aux thermometer read failed or returned an invalid temperature: %d",
                  supla_channel_get_assigned_number(channel), aux_sensor_rc);
@@ -652,7 +681,9 @@ static int update_channel_value(supla_channel_t *channel, struct thermostat_chan
             return sensor_rc;
         if (aux_sensor_rc != 0)
             return aux_sensor_rc;
-        return ESP_ERR_INVALID_ARG;
+        if (!isfinite(measured_temperature_c) ||
+            (aux_sensor_required && !isfinite(measured_aux_temperature_c)))
+            return ESP_ERR_INVALID_RESPONSE;
     }
     return rc == 0 ? ESP_OK : rc;
 }
@@ -774,6 +805,11 @@ static int thermostat_channel_init(supla_channel_t *channel)
         return rc;
     }
     data->heat_or_cold_source_channel = heat_or_cold_source_channel;
+
+    ESP_LOGI(TAG, "ch[%d]: main thermometer ch[%d], local fallback %s",
+             supla_channel_get_assigned_number(channel),
+             supla_channel_get_assigned_number(data->thermometer_channel),
+             data->fallback_thermometer ? "configured" : "not configured");
 
     if (xSemaphoreTake(data->mutex, portMAX_DELAY) != pdTRUE)
         return ESP_FAIL;
@@ -1165,6 +1201,9 @@ static int thermostat_config_recv(supla_channel_t *channel, TSD_ChannelConfig *c
     }
     data->thermometer_channel = main_thermometer;
     data->heat_or_cold_source_channel = heat_or_cold_source_channel;
+    ESP_LOGI(TAG, "ch[%d]: selected main thermometer ch[%d]",
+             supla_channel_get_assigned_number(channel),
+             supla_channel_get_assigned_number(main_thermometer));
 
     if (previous_operation_mode != data->operation_mode)
         data->nvs_state.schedule_valid = false;
