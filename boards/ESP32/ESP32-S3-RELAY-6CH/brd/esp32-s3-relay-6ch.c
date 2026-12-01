@@ -66,8 +66,13 @@ static char        thermometer_links[THERMOMETERS_COUNT][256];
 static const char *channel_mode_options[] = {
     [CHANNEL_MODE_RELAY] = "RELAY",
     [CHANNEL_MODE_THERMOSTAT] = "THERMOSTAT",
+    NULL,
+};
+static const char *channel_6_mode_options[] = {
+    [CHANNEL_MODE_RELAY] = "RELAY",
+    [CHANNEL_MODE_THERMOSTAT] = "THERMOSTAT",
     [CHANNEL_MODE_HEATING] = "HEATING-CTRL",
-    NULL //
+    NULL,
 };
 
 #define DEFINE_THERMOMETER_SETTINGS(index, number)                  \
@@ -87,14 +92,13 @@ static const char *channel_mode_options[] = {
         {}                                                          \
     }
 
-#define DEFINE_CHANNEL_SETTINGS(number)                                                           \
+#define DEFINE_CHANNEL_SETTINGS(number, mode_options)                                             \
     static setting_t channel_##number##_settings[] = { { .id = MODE_SETTING_ID,                   \
                                                          .label = "Mode",                         \
                                                          .type = SETTING_TYPE_ONEOF,              \
                                                          .oneof = { .val = CHANNEL_MODE_RELAY,    \
                                                                     .def = CHANNEL_MODE_RELAY,    \
-                                                                    .options =                    \
-                                                                        channel_mode_options } }, \
+                                                                    .options = mode_options } },   \
                                                        {} }
 
 DEFINE_THERMOMETER_SETTINGS(0, 1);
@@ -104,12 +108,12 @@ DEFINE_THERMOMETER_SETTINGS(3, 4);
 DEFINE_THERMOMETER_SETTINGS(4, 5);
 DEFINE_THERMOMETER_SETTINGS(5, 6);
 
-DEFINE_CHANNEL_SETTINGS(1);
-DEFINE_CHANNEL_SETTINGS(2);
-DEFINE_CHANNEL_SETTINGS(3);
-DEFINE_CHANNEL_SETTINGS(4);
-DEFINE_CHANNEL_SETTINGS(5);
-DEFINE_CHANNEL_SETTINGS(6);
+DEFINE_CHANNEL_SETTINGS(1, channel_mode_options);
+DEFINE_CHANNEL_SETTINGS(2, channel_mode_options);
+DEFINE_CHANNEL_SETTINGS(3, channel_mode_options);
+DEFINE_CHANNEL_SETTINGS(4, channel_mode_options);
+DEFINE_CHANNEL_SETTINGS(5, channel_mode_options);
+DEFINE_CHANNEL_SETTINGS(6, channel_6_mode_options);
 
 #define THERMOMETER_SETTINGS_GROUP(number)   \
     { .id = THERMOMETER_SETTINGS_ID #number, \
@@ -160,7 +164,8 @@ static bool channel_uses_thermostat(int channel_index)
 static bool channel_uses_heat_output(int channel_index)
 {
     setting_t *mode = channel_setting(channel_index, MODE_SETTING_ID);
-    return mode && mode->oneof.val == CHANNEL_MODE_HEATING;
+    return channel_index == CHANNELS_COUNT - 1 && mode &&
+           mode->oneof.val == CHANNEL_MODE_HEATING;
 }
 
 static void cleanup_hvac_source_channels(void)
@@ -448,6 +453,8 @@ esp_err_t board_supla_init(supla_dev_t *dev)
             board_thermostat_channels[i] = thermostat_channel;
             continue;
         }
+        if (channel_uses_heat_output(i))
+            continue;
 #endif
         struct relay_channel_config channel_conf = relay_channel_conf;
         channel_conf.relay = &board_relays[i];
