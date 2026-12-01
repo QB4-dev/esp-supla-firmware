@@ -18,6 +18,7 @@
 struct hvac_source_channel_config {
     relay_t *relay; /**< Initialized physical relay controlled by the source. */
     uint32_t poll_interval_ms; /**< Poll interval; 0 selects the default interval. */
+    uint32_t enable_delay_seconds; /**< Continuous heating-demand delay before relay-on. */
 };
 
 /**
@@ -25,9 +26,10 @@ struct hvac_source_channel_config {
  *        heating demand.
  *
  * Thermostats attach to this source after registration. The relay is turned on
- * while any attached thermostat reports its heating output active. Cooling and
- * off states do not contribute to the output. The source starts disabled;
- * enable it after registering the thermostat channels.
+ * after any attached thermostat continuously reports its heating output active
+ * for the configured enable delay. Cooling and off states do not contribute;
+ * loss of all heating demand turns the relay off immediately. The source starts
+ * disabled; enable it after registering the thermostat channels.
  *
  * @param device SUPLA device to register the source channel with.
  * @param config Source configuration; its relay is borrowed.

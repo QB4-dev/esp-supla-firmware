@@ -54,6 +54,9 @@ static size_t           board_hvac_source_channel_count;
 #define CAPTION_SETTING_ID "CAPTION"
 #define LINK_SETTING_ID "LINK"
 #define MODE_SETTING_ID "MODE"
+#define SOURCE_ENABLE_DELAY_SETTING_ID "ENABLE_DELAY"
+#define DEFAULT_SOURCE_ENABLE_DELAY_SECONDS 10
+#define MAX_SOURCE_ENABLE_DELAY_SECONDS 3600
 
 enum channel_mode {
     CHANNEL_MODE_RELAY, //
@@ -113,7 +116,22 @@ DEFINE_CHANNEL_SETTINGS(2, channel_mode_options);
 DEFINE_CHANNEL_SETTINGS(3, channel_mode_options);
 DEFINE_CHANNEL_SETTINGS(4, channel_mode_options);
 DEFINE_CHANNEL_SETTINGS(5, channel_mode_options);
-DEFINE_CHANNEL_SETTINGS(6, channel_6_mode_options);
+
+static setting_t channel_6_settings[] = {
+    { .id = MODE_SETTING_ID,
+      .label = "Mode",
+      .type = SETTING_TYPE_ONEOF,
+      .oneof = { .val = CHANNEL_MODE_RELAY,
+                 .def = CHANNEL_MODE_RELAY,
+                 .options = channel_6_mode_options } },
+    { .id = SOURCE_ENABLE_DELAY_SETTING_ID,
+      .label = "Source enable delay (seconds)",
+      .type = SETTING_TYPE_NUM,
+      .num = { DEFAULT_SOURCE_ENABLE_DELAY_SECONDS,
+               DEFAULT_SOURCE_ENABLE_DELAY_SECONDS,
+               { 0, MAX_SOURCE_ENABLE_DELAY_SECONDS } } },
+    {},
+};
 
 #define THERMOMETER_SETTINGS_GROUP(number)   \
     { .id = THERMOMETER_SETTINGS_ID #number, \
@@ -405,9 +423,14 @@ esp_err_t board_supla_init(supla_dev_t *dev)
         if (!channel_uses_heat_output(i))
             continue;
 
+        setting_t *enable_delay_setting =
+            channel_setting(CHANNELS_COUNT - 1, SOURCE_ENABLE_DELAY_SETTING_ID);
         const struct hvac_source_channel_config source_config = {
             .relay = &board_relays[i],
             .poll_interval_ms = 250,
+            .enable_delay_seconds =
+                enable_delay_setting ? (uint32_t)enable_delay_setting->num.val :
+                                       DEFAULT_SOURCE_ENABLE_DELAY_SECONDS,
         };
         supla_channel_t *source = hvac_source_channel_create(dev, &source_config);
         if (!source) {
