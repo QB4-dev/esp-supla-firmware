@@ -11,7 +11,7 @@
 #include <libsupla/channel.h>
 
 #include <thermometer-channel.h>
-#include <thermometer-dht.h>
+#include <thermometer-ds3231.h>
 #include <thermometer-link.h>
 #include <hvac-thermostat-channel.h>
 #include <hvac-source-channel.h>
@@ -40,13 +40,14 @@ static relay_gpio_config_t board_relay_gpio_configs[CHANNELS_COUNT] = {
     { .gpio_num = GPIO_NUM_46, .active_high = true },
 };
 
-static supla_channel_t  *local_temp_channel;
-static thermometer_dht_t local_thermometer;
+static i2c_dev_t            ds3231_rtc;
+static thermometer_ds3231_t local_thermometer = { .i2c_dev = &ds3231_rtc };
+static supla_channel_t     *local_temp_channel;
 
 #ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
-static supla_channel_t         *board_thermostat_channels[CHANNELS_COUNT];
-static supla_channel_t         *board_hvac_source_channels[CHANNELS_COUNT];
-static size_t                   board_hvac_source_channel_count;
+static supla_channel_t *board_thermostat_channels[CHANNELS_COUNT];
+static supla_channel_t *board_hvac_source_channels[CHANNELS_COUNT];
+static size_t           board_hvac_source_channel_count;
 
 #define THERMOMETERS_COUNT 6
 #define THERMOMETER_SETTINGS_ID "TH"
@@ -165,9 +166,8 @@ static bool channel_uses_heat_output(int channel_index)
 static void cleanup_hvac_source_channels(void)
 {
     while (board_hvac_source_channel_count > 0) {
-        supla_channel_t *source =
-            board_hvac_source_channels[--board_hvac_source_channel_count];
-        esp_err_t err = hvac_source_channel_delete(source);
+        supla_channel_t *source = board_hvac_source_channels[--board_hvac_source_channel_count];
+        esp_err_t        err = hvac_source_channel_delete(source);
         if (err != ESP_OK)
             ESP_LOGE(TAG, "Failed to clean up HVAC source channel: %s", esp_err_to_name(err));
         board_hvac_source_channels[board_hvac_source_channel_count] = NULL;
@@ -220,31 +220,30 @@ static button_t btn = { .gpio = GPIO_NUM_0, .callback = button_cb };
 
 static esp_err_t add_local_thermometer(supla_dev_t *dev)
 {
-    esp_err_t err = thermometer_dht_init(&local_thermometer, DHT_TYPE_AM2301, GPIO_NUM_9);
+    esp_err_t err = thermometer_ds3231_init(&local_thermometer);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to initialize local DHT thermometer: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "Failed to initialize local DS3231 thermometer: %s", esp_err_to_name(err));
         return err;
     }
 
     const struct thermometer_channel_config local_thermometer_config = {
         .thermometer = &local_thermometer.thermometer,
-        .default_caption = "DHT",
-        .include_humidity = true,
+        .default_caption = "RTC",
     };
     local_temp_channel = supla_thermometer_channel_create(&local_thermometer_config);
     if (!local_temp_channel) {
         ESP_LOGE(TAG, "Failed to create local thermometer channel");
-        thermometer_dht_deinit(&local_thermometer);
+        thermometer_ds3231_deinit(&local_thermometer);
         return ESP_ERR_NO_MEM;
     }
     if (supla_dev_add_channel(dev, local_temp_channel) != SUPLA_RESULT_TRUE) {
         ESP_LOGE(TAG, "Failed to add local thermometer channel");
         supla_thermometer_channel_delete(local_temp_channel);
         local_temp_channel = NULL;
-        thermometer_dht_deinit(&local_thermometer);
+        thermometer_ds3231_deinit(&local_thermometer);
         return ESP_FAIL;
     }
-
+    ESP_LOGI(TAG, "Initialized local DS3231 RTC thermometer");
     return ESP_OK;
 }
 
@@ -292,9 +291,37 @@ static esp_err_t add_link_thermometers(supla_dev_t *dev)
 }
 #endif
 
+static esp_err_t board_rtc_init(i2c_dev_t *i2c_rtc)
+{
+    esp_err_t err;
+    struct tm tm;
+
+    ESP_ERROR_CHECK(i2cdev_init());
+
+    /* Enable I2C pull-ups */
+    i2c_rtc->cfg.scl_pullup_en = true;
+    i2c_rtc->cfg.sda_pullup_en = true;
+
+    err = ds3231_init_desc(i2c_rtc, I2C_NUM_0, GPIO_NUM_4, GPIO_NUM_5);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to initialize  DS3231 RTC: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    err = ds3231_get_time(i2c_rtc, &tm);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to get RTC time: %s", esp_err_to_name(err));
+        return err;
+    }
+    ESP_LOGI(TAG, "RTC time: %04d-%02d-%02d %02d:%02d:%02d", tm.tm_year + 1900, tm.tm_mon + 1,
+             tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    return ESP_OK;
+}
+
 esp_err_t board_early_init(void)
 {
     esp_err_t rc;
+    ESP_ERROR_CHECK_WITHOUT_ABORT(board_rtc_init(&ds3231_rtc));
 
     ESP_ERROR_CHECK(button_init(&btn));
     settings_nvs_read(bsp->settings_pack);
@@ -316,11 +343,34 @@ esp_err_t board_early_init(void)
         thermometer_links[i][sizeof(thermometer_links[i]) - 1] = '\0';
     }
 #endif
+
     return ESP_OK;
+}
+
+static int supla_server_rtc_sync(supla_dev_t *dev, TSDC_UserLocalTimeResult *lt)
+{
+    struct tm tm;
+
+    tm.tm_year = lt->year - 1900;
+    tm.tm_mon = lt->month - 1;
+    tm.tm_mday = lt->day;
+
+    tm.tm_hour = lt->hour;
+    tm.tm_min = lt->min;
+    tm.tm_sec = lt->sec;
+    tm.tm_isdst = -1; //use timezone data to determine if DST is used
+
+    esp_err_t err = ds3231_set_time(&ds3231_rtc, &tm);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to set RTC time: %s", esp_err_to_name(err));
+    }
+    return supla_esp_server_time_sync(dev, lt);
 }
 
 esp_err_t board_supla_init(supla_dev_t *dev)
 {
+    supla_dev_set_server_time_sync_callback(dev, supla_server_rtc_sync);
+
     setting_t *led_setting = settings_pack_find(bsp->settings_pack, LED_SETTINGS_GR, "ONLINE");
 #ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
     supla_channel_t *default_hvac_source_channel = NULL;
@@ -385,8 +435,7 @@ esp_err_t board_supla_init(supla_dev_t *dev)
                 .controller_options = { .hysteresis_c = 0.5f },
                 .poll_interval_ms = 1000,
             };
-            supla_channel_t *thermostat_channel =
-                supla_thermostat_channel_create(&thermostat_conf);
+            supla_channel_t *thermostat_channel = supla_thermostat_channel_create(&thermostat_conf);
             if (!thermostat_channel) {
                 ESP_LOGE(TAG, "Failed to create thermostat channel %d", i + 1);
                 return ESP_ERR_NO_MEM;

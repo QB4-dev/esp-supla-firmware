@@ -3,5 +3,5 @@ idf_component_register(
     INCLUDE_DIRS "."
     REQUIRES bsp button
     PRIV_REQUIRES basic supla-indicators supla-sensors supla-control relay-gpio
-                   thermometer-dht thermometer-link
+                   thermometer-ds3231 thermometer-link
 )
