@@ -40,12 +40,15 @@ supla_channel_t *supla_thermometer_channel_create(
  *
  * Either output may be NULL. At least one output must be provided. Requesting
  * humidity from a temperature-only channel returns ESP_ERR_NOT_SUPPORTED.
+ * A fallback sample is copied to the outputs and returns
+ * ESP_ERR_INVALID_RESPONSE to signal that the primary sensor failed.
  *
  * @param channel Thermometer channel.
  * @param temperature_c Optional temperature output in degrees Celsius.
  * @param humidity_percent Optional relative-humidity output in percent.
- * @return ESP_OK on success, ESP_ERR_INVALID_STATE before the first valid poll,
- *         or another ESP error on failure.
+ * @return ESP_OK on a normal sample, ESP_ERR_INVALID_RESPONSE with a valid
+ *         fallback sample when the primary sensor failed, ESP_ERR_INVALID_STATE
+ *         before the first sample, or another ESP error on failure.
  */
 esp_err_t supla_thermometer_channel_get_local(supla_channel_t *channel,
                                                float *temperature_c,

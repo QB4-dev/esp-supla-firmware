@@ -12,7 +12,6 @@
 #include <libsupla/channel.h>
 #include <hvac-controller.h>
 #include <relay.h>
-#include <thermometer.h>
 
 /**
  * @brief Configuration for a SUPLA HVAC thermostat with heating or cooling.
@@ -25,9 +24,8 @@
  * Register an optional HVAC source channel before this channel when assigning
  * one by default. The source assignment may be changed by cloud configuration.
  * The thermometer channels must be created with
- * supla_thermometer_channel_create(). The relay, fallback thermometer, and
- * channel objects are borrowed and must remain valid until the thermostat
- * channel is deleted.
+ * supla_thermometer_channel_create(). The relay and channel objects are
+ * borrowed and must remain valid until the thermostat channel is deleted.
  * Manual and weekly-schedule modes are persisted and restored from NVS.
  * Sensor errors apply the configured output-on-error state temporarily; normal
  * control resumes in the selected mode when valid readings return. The Cloud
@@ -39,7 +37,6 @@
 struct thermostat_channel_config {
     supla_channel_t *thermometer_channel;     /**< Main generic SUPLA thermometer channel. */
     supla_channel_t *aux_thermometer_channel; /**< Optional generic auxiliary thermometer channel. */
-    thermometer_t *fallback_thermometer; /**< Optional borrowed fallback for the main sensor. */
     relay_t       *relay;                /**< Heating or cooling relay, borrowed by the channel. */
     unsigned char aux_thermometer_type; /**< SUPLA AuxThermometerType; required with the channel. */
     struct hvac_controller_options controller_options; /**< Controller options. */

@@ -18,6 +18,8 @@
 
 static const char *TAG = "HVAC_SOURCE_CHANNEL";
 
+#define MICROSECONDS_PER_SECOND 1000000LL
+
 struct hvac_source_thermostat {
     supla_channel_t               *channel;
     struct hvac_source_thermostat *next;
@@ -30,9 +32,12 @@ struct hvac_source_channel {
     supla_channel_t               *channel;
     struct hvac_source_thermostat *thermostats;
     uint32_t                       poll_interval_ms;
+    uint64_t                       enable_delay_us;
+    int64_t                        demand_started_us;
     esp_timer_handle_t             timer;
     SemaphoreHandle_t              mutex;
     bool                           enabled;
+    bool                           enable_delay_pending;
     bool                           relay_state;
     bool                           relay_value_valid;
     bool                           reported_relay_state;
@@ -83,9 +88,23 @@ static esp_err_t hvac_source_channel_refresh_locked(hvac_source_channel_t *sourc
         any_heating |= (value.Flags & SUPLA_HVAC_VALUE_FLAG_HEATING) != 0;
     }
 
+    if (any_heating && !source->relay_state && source->enable_delay_us > 0) {
+        int64_t now_us = esp_timer_get_time();
+        if (!source->enable_delay_pending) {
+            source->enable_delay_pending = true;
+            source->demand_started_us = now_us;
+            return hvac_source_channel_publish_relay_state_locked(source, false);
+        }
+        if ((uint64_t)(now_us - source->demand_started_us) < source->enable_delay_us)
+            return ESP_OK;
+    } else {
+        source->enable_delay_pending = false;
+    }
+
     if (any_heating == source->relay_state)
         return hvac_source_channel_publish_relay_state_locked(source, false);
 
+    source->enable_delay_pending = false;
     esp_err_t err = relay_set_state(source->relay, any_heating);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "ch[%d]: failed to set relay: %s", hvac_source_channel_id(source),
@@ -310,6 +329,8 @@ supla_channel_t *hvac_source_channel_create(supla_dev_t                         
     source->relay = config->relay;
     source->poll_interval_ms = config->poll_interval_ms ? config->poll_interval_ms :
                                                           DEFAULT_POLL_INTERVAL_MS;
+    source->enable_delay_us =
+        (uint64_t)config->enable_delay_seconds * MICROSECONDS_PER_SECOND;
     timer_args.arg = source;
 
     esp_err_t err = relay_off(source->relay);
@@ -371,6 +392,7 @@ esp_err_t hvac_source_channel_set_enabled(supla_channel_t *source_channel, bool 
 
     if (!enabled) {
         source->enabled = false;
+        source->enable_delay_pending = false;
         esp_err_t stop_err = esp_timer_stop(source->timer);
         if (stop_err == ESP_ERR_INVALID_STATE)
             stop_err = ESP_OK;
@@ -399,6 +421,7 @@ esp_err_t hvac_source_channel_set_enabled(supla_channel_t *source_channel, bool 
                 esp_timer_start_periodic(source->timer, (uint64_t)source->poll_interval_ms * 1000);
         if (err != ESP_OK) {
             source->enabled = false;
+            source->enable_delay_pending = false;
             esp_timer_stop(source->timer);
             esp_err_t relay_err = relay_off(source->relay);
             if (relay_err == ESP_OK) {

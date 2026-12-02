@@ -17,7 +17,7 @@ static esp_err_t thermometer_read_values(thermometer_t *thermometer,
 
     rc = thermometer->backend->read_measurements(
         thermometer->context, temp ? &temperature : NULL, humid ? &humidity : NULL);
-    if (rc != ESP_OK)
+    if (rc != ESP_OK && rc != ESP_ERR_INVALID_RESPONSE)
         return rc;
     if ((temp && !isfinite(temperature)) || (humid && !isfinite(humidity)))
         return ESP_ERR_INVALID_RESPONSE;
@@ -26,7 +26,7 @@ static esp_err_t thermometer_read_values(thermometer_t *thermometer,
         *temp = temperature;
     if (humid)
         *humid = humidity;
-    return ESP_OK;
+    return rc;
 }
 
 esp_err_t thermometer_init(thermometer_t *thermometer,

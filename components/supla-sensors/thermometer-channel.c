@@ -6,6 +6,7 @@
 
 #include "include/thermometer-channel.h"
 #include <stdlib.h>
+#include <math.h>
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
@@ -24,6 +25,7 @@ struct thermometer_channel_data {
     SemaphoreHandle_t task_stopped;
     bool              include_humidity;
     bool              has_sample;
+    esp_err_t         read_error;
     float             temperature_c;
     float             humidity_percent;
 };
@@ -44,17 +46,24 @@ static void thermometer_poll_task(void *arg)
         if (ch_id < 0)
             ch_id = supla_channel_get_assigned_number(channel);
 
-        float     temperature_c;
-        float     humidity_percent;
+        float     temperature_c = NAN;
+        float     humidity_percent = NAN;
         esp_err_t err = thermometer_read_measurements(
-            data->thermometer, &temperature_c, data->include_humidity ? &humidity_percent : NULL);
+            data->thermometer, &temperature_c,
+            data->include_humidity ? &humidity_percent : NULL);
+        bool sample_available =
+            err == ESP_OK ||
+            (err == ESP_ERR_INVALID_RESPONSE && isfinite(temperature_c) &&
+             (!data->include_humidity || isfinite(humidity_percent)));
 
-        if (err != ESP_OK) {
+        if (!sample_available) {
             ESP_LOGW(TAG, "ch[%d]: failed to read thermometer: %s", ch_id, esp_err_to_name(err));
             if (xSemaphoreTake(data->sample_mutex, portMAX_DELAY) != pdTRUE) {
                 ESP_LOGE(TAG, "ch[%d]: failed to lock thermometer sample after read error", ch_id);
             } else {
                 data->has_sample = false;
+                data->read_error =
+                    err == ESP_OK ? ESP_ERR_INVALID_RESPONSE : err;
                 if (xSemaphoreGive(data->sample_mutex) != pdTRUE)
                     ESP_LOGE(TAG, "ch[%d]: failed to unlock thermometer sample", ch_id);
             }
@@ -65,6 +74,7 @@ static void thermometer_poll_task(void *arg)
             if (data->include_humidity)
                 data->humidity_percent = humidity_percent;
             data->has_sample = true;
+            data->read_error = err;
             if (xSemaphoreGive(data->sample_mutex) != pdTRUE) {
                 ESP_LOGE(TAG, "ch[%d]: failed to unlock thermometer sample", ch_id);
             } else {
@@ -116,6 +126,7 @@ supla_channel_t *supla_thermometer_channel_create(const struct thermometer_chann
 
     data->thermometer = config->thermometer;
     data->include_humidity = config->include_humidity;
+    data->read_error = ESP_ERR_INVALID_STATE;
     uint32_t interval_ms = config->poll_interval_ms ? config->poll_interval_ms :
                                                       DEFAULT_POLL_INTERVAL_MS;
     data->poll_interval = pdMS_TO_TICKS(interval_ms);
@@ -164,12 +175,13 @@ esp_err_t supla_thermometer_channel_get_local(supla_channel_t *channel, float *t
 
     esp_err_t err = ESP_OK;
     if (!data->has_sample) {
-        err = ESP_ERR_INVALID_STATE;
+        err = data->read_error != ESP_OK ? data->read_error : ESP_ERR_INVALID_STATE;
     } else {
         if (temperature_c)
             *temperature_c = data->temperature_c;
         if (humidity_percent)
             *humidity_percent = data->humidity_percent;
+        err = data->read_error;
     }
 
     if (xSemaphoreGive(data->sample_mutex) != pdTRUE && err == ESP_OK)

@@ -54,6 +54,9 @@ static size_t           board_hvac_source_channel_count;
 #define CAPTION_SETTING_ID "CAPTION"
 #define LINK_SETTING_ID "LINK"
 #define MODE_SETTING_ID "MODE"
+#define SOURCE_ENABLE_DELAY_SETTING_ID "ENABLE_DELAY"
+#define DEFAULT_SOURCE_ENABLE_DELAY_SECONDS 10
+#define MAX_SOURCE_ENABLE_DELAY_SECONDS 3600
 
 enum channel_mode {
     CHANNEL_MODE_RELAY, //
@@ -66,8 +69,13 @@ static char        thermometer_links[THERMOMETERS_COUNT][256];
 static const char *channel_mode_options[] = {
     [CHANNEL_MODE_RELAY] = "RELAY",
     [CHANNEL_MODE_THERMOSTAT] = "THERMOSTAT",
+    NULL,
+};
+static const char *channel_6_mode_options[] = {
+    [CHANNEL_MODE_RELAY] = "RELAY",
+    [CHANNEL_MODE_THERMOSTAT] = "THERMOSTAT",
     [CHANNEL_MODE_HEATING] = "HEATING-CTRL",
-    NULL //
+    NULL,
 };
 
 #define DEFINE_THERMOMETER_SETTINGS(index, number)                  \
@@ -87,14 +95,13 @@ static const char *channel_mode_options[] = {
         {}                                                          \
     }
 
-#define DEFINE_CHANNEL_SETTINGS(number)                                                           \
-    static setting_t channel_##number##_settings[] = { { .id = MODE_SETTING_ID,                   \
-                                                         .label = "Mode",                         \
-                                                         .type = SETTING_TYPE_ONEOF,              \
-                                                         .oneof = { .val = CHANNEL_MODE_RELAY,    \
-                                                                    .def = CHANNEL_MODE_RELAY,    \
-                                                                    .options =                    \
-                                                                        channel_mode_options } }, \
+#define DEFINE_CHANNEL_SETTINGS(number, mode_options)                                            \
+    static setting_t channel_##number##_settings[] = { { .id = MODE_SETTING_ID,                  \
+                                                         .label = "Mode",                        \
+                                                         .type = SETTING_TYPE_ONEOF,             \
+                                                         .oneof = { .val = CHANNEL_MODE_RELAY,   \
+                                                                    .def = CHANNEL_MODE_RELAY,   \
+                                                                    .options = mode_options } }, \
                                                        {} }
 
 DEFINE_THERMOMETER_SETTINGS(0, 1);
@@ -104,12 +111,27 @@ DEFINE_THERMOMETER_SETTINGS(3, 4);
 DEFINE_THERMOMETER_SETTINGS(4, 5);
 DEFINE_THERMOMETER_SETTINGS(5, 6);
 
-DEFINE_CHANNEL_SETTINGS(1);
-DEFINE_CHANNEL_SETTINGS(2);
-DEFINE_CHANNEL_SETTINGS(3);
-DEFINE_CHANNEL_SETTINGS(4);
-DEFINE_CHANNEL_SETTINGS(5);
-DEFINE_CHANNEL_SETTINGS(6);
+DEFINE_CHANNEL_SETTINGS(1, channel_mode_options);
+DEFINE_CHANNEL_SETTINGS(2, channel_mode_options);
+DEFINE_CHANNEL_SETTINGS(3, channel_mode_options);
+DEFINE_CHANNEL_SETTINGS(4, channel_mode_options);
+DEFINE_CHANNEL_SETTINGS(5, channel_mode_options);
+
+static setting_t channel_6_settings[] = {
+    { .id = MODE_SETTING_ID,
+      .label = "Mode",
+      .type = SETTING_TYPE_ONEOF,
+      .oneof = { .val = CHANNEL_MODE_RELAY,
+                 .def = CHANNEL_MODE_RELAY,
+                 .options = channel_6_mode_options } },
+    { .id = SOURCE_ENABLE_DELAY_SETTING_ID,
+      .label = "Source enable delay (seconds)",
+      .type = SETTING_TYPE_NUM,
+      .num = { DEFAULT_SOURCE_ENABLE_DELAY_SECONDS,
+               DEFAULT_SOURCE_ENABLE_DELAY_SECONDS,
+               { 0, MAX_SOURCE_ENABLE_DELAY_SECONDS } } },
+    {},
+};
 
 #define THERMOMETER_SETTINGS_GROUP(number)   \
     { .id = THERMOMETER_SETTINGS_ID #number, \
@@ -160,7 +182,7 @@ static bool channel_uses_thermostat(int channel_index)
 static bool channel_uses_heat_output(int channel_index)
 {
     setting_t *mode = channel_setting(channel_index, MODE_SETTING_ID);
-    return mode && mode->oneof.val == CHANNEL_MODE_HEATING;
+    return channel_index == CHANNELS_COUNT - 1 && mode && mode->oneof.val == CHANNEL_MODE_HEATING;
 }
 
 static void cleanup_hvac_source_channels(void)
@@ -257,6 +279,7 @@ static esp_err_t add_link_thermometers(supla_dev_t *dev)
 
         const struct thermometer_link_config link_config = {
             .url = link_setting->text.val,
+            .fallback_thermometer = &local_thermometer.thermometer,
             .poll_interval_ms = 10000,
         };
         esp_err_t err = thermometer_link_init(&link_thermometers[i], &link_config);
@@ -400,9 +423,13 @@ esp_err_t board_supla_init(supla_dev_t *dev)
         if (!channel_uses_heat_output(i))
             continue;
 
+        setting_t *enable_delay_setting =
+            channel_setting(CHANNELS_COUNT - 1, SOURCE_ENABLE_DELAY_SETTING_ID);
         const struct hvac_source_channel_config source_config = {
             .relay = &board_relays[i],
             .poll_interval_ms = 250,
+            .enable_delay_seconds = enable_delay_setting ? (uint32_t)enable_delay_setting->num.val :
+                                                           DEFAULT_SOURCE_ENABLE_DELAY_SECONDS,
         };
         supla_channel_t *source = hvac_source_channel_create(dev, &source_config);
         if (!source) {
@@ -426,7 +453,6 @@ esp_err_t board_supla_init(supla_dev_t *dev)
 #ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
         if (channel_uses_thermostat(i)) {
             struct thermostat_channel_config thermostat_conf = {
-                .fallback_thermometer = &local_thermometer.thermometer,
                 .relay = &board_relays[i],
                 .thermometer_channel = local_temp_channel,
                 .heat_or_cold_source_channel = default_hvac_source_channel,
@@ -448,6 +474,8 @@ esp_err_t board_supla_init(supla_dev_t *dev)
             board_thermostat_channels[i] = thermostat_channel;
             continue;
         }
+        if (channel_uses_heat_output(i))
+            continue;
 #endif
         struct relay_channel_config channel_conf = relay_channel_conf;
         channel_conf.relay = &board_relays[i];

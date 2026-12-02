@@ -63,7 +63,6 @@ struct thermostat_nvs_state {
 };
 
 struct thermostat_channel_data {
-    thermometer_t              *fallback_thermometer;
     relay_t                    *relay;
     struct hvac_controller      controller;
     enum hvac_controller_mode   operation_mode;
@@ -130,12 +129,6 @@ static supla_channel_t *find_heat_or_cold_source_channel(supla_channel_t *channe
 
     supla_channel_t *source_channel = supla_dev_get_channel_by_num(device, channel_number);
     return hvac_source_channel_is_valid(source_channel) ? source_channel : NULL;
-}
-
-static bool is_initialized_thermometer(const thermometer_t *thermometer)
-{
-    return thermometer && thermometer->initialized && thermometer->backend &&
-           thermometer->backend->read_measurements;
 }
 
 static bool is_initialized_relay(const relay_t *relay)
@@ -477,25 +470,10 @@ static bool thermostat_nvs_state_is_valid(const struct thermostat_nvs_state *sta
     return true;
 }
 
-static int thermostat_read_temperature(struct thermostat_channel_data *data, float *temperature_c,
-                                       int *primary_error)
-{
-    int rc;
-
-    if (primary_error)
-        *primary_error = 0;
-    rc = supla_thermometer_channel_get_local(data->thermometer_channel, temperature_c, NULL);
-    if (rc != ESP_OK && primary_error)
-        *primary_error = rc;
-    if (rc == ESP_OK || !data->fallback_thermometer)
-        return rc;
-
-    return thermometer_read(data->fallback_thermometer, temperature_c);
-}
-
 static int thermostat_read_temperature_c(void *context, float *temperature_c)
 {
-    return thermostat_read_temperature(context, temperature_c, NULL);
+    struct thermostat_channel_data *data = context;
+    return supla_thermometer_channel_get_local(data->thermometer_channel, temperature_c, NULL);
 }
 
 static int thermostat_read_aux_temperature_c(void *context, float *temperature_c)
@@ -558,15 +536,14 @@ static int update_channel_value(supla_channel_t *channel, struct thermostat_chan
     bool target_enabled = data->nvs_state.manual_enabled && !data->nvs_state.weekly_schedule;
     bool previous_main_sensor_error = data->main_sensor_error;
     bool main_sensor_error;
-    int  primary_sensor_rc;
     int  sensor_rc;
     int  aux_sensor_rc = 0;
     bool aux_sensor_required;
     int  rc;
 
-    sensor_rc = thermostat_read_temperature(data, &measured_temperature_c, &primary_sensor_rc);
-    main_sensor_error = primary_sensor_rc != 0 || sensor_rc != 0 ||
-                        !isfinite(measured_temperature_c);
+    sensor_rc = supla_thermometer_channel_get_local(data->thermometer_channel,
+                                                    &measured_temperature_c, NULL);
+    main_sensor_error = sensor_rc != ESP_OK || !isfinite(measured_temperature_c);
     data->main_sensor_error = main_sensor_error;
     data->sensor_error = main_sensor_error;
     aux_sensor_required = data->controller.options.temperature_source ==
@@ -582,19 +559,10 @@ static int update_channel_value(supla_channel_t *channel, struct thermostat_chan
     }
     if (main_sensor_error && !previous_main_sensor_error) {
         int channel_id = supla_channel_get_assigned_number(channel);
-        if (primary_sensor_rc != 0 && sensor_rc == ESP_OK &&
-            isfinite(measured_temperature_c)) {
-            ESP_LOGW(TAG, "ch[%d]: main thermometer unavailable (%s); using fallback (%.2f C)",
-                     channel_id, esp_err_to_name(primary_sensor_rc),
-                     (double)measured_temperature_c);
-        } else if (primary_sensor_rc != 0 && sensor_rc != ESP_OK) {
-            if (data->fallback_thermometer)
-                ESP_LOGE(TAG, "ch[%d]: main thermometer failed (%s); fallback failed (%s)",
-                         channel_id, esp_err_to_name(primary_sensor_rc),
-                         esp_err_to_name(sensor_rc));
-            else
-                ESP_LOGE(TAG, "ch[%d]: main thermometer failed (%s); no fallback configured",
-                         channel_id, esp_err_to_name(primary_sensor_rc));
+        if (sensor_rc == ESP_ERR_INVALID_RESPONSE && isfinite(measured_temperature_c)) {
+            ESP_LOGW(TAG,
+                     "ch[%d]: main thermometer request failed; using reported fallback sample %.2f C",
+                     channel_id, (double)measured_temperature_c);
         } else if (sensor_rc != ESP_OK) {
             ESP_LOGE(TAG, "ch[%d]: thermometer read failed: %s", channel_id,
                      esp_err_to_name(sensor_rc));
@@ -677,9 +645,12 @@ static int update_channel_value(supla_channel_t *channel, struct thermostat_chan
     if (supla_channel_set_value(channel, &value, sizeof(value)) != SUPLA_RESULT_TRUE)
         return ESP_FAIL;
     if (data->sensor_error) {
-        if (sensor_rc != 0)
+        if (sensor_rc != ESP_OK &&
+            !(sensor_rc == ESP_ERR_INVALID_RESPONSE && isfinite(measured_temperature_c)))
             return sensor_rc;
-        if (aux_sensor_rc != 0)
+        if (aux_sensor_rc != ESP_OK &&
+            !(aux_sensor_rc == ESP_ERR_INVALID_RESPONSE &&
+              isfinite(measured_aux_temperature_c)))
             return aux_sensor_rc;
         if (!isfinite(measured_temperature_c) ||
             (aux_sensor_required && !isfinite(measured_aux_temperature_c)))
@@ -806,10 +777,9 @@ static int thermostat_channel_init(supla_channel_t *channel)
     }
     data->heat_or_cold_source_channel = heat_or_cold_source_channel;
 
-    ESP_LOGI(TAG, "ch[%d]: main thermometer ch[%d], local fallback %s",
+    ESP_LOGI(TAG, "ch[%d]: main thermometer ch[%d]",
              supla_channel_get_assigned_number(channel),
-             supla_channel_get_assigned_number(data->thermometer_channel),
-             data->fallback_thermometer ? "configured" : "not configured");
+             supla_channel_get_assigned_number(data->thermometer_channel));
 
     if (xSemaphoreTake(data->mutex, portMAX_DELAY) != pdTRUE)
         return ESP_FAIL;
@@ -1372,9 +1342,7 @@ supla_channel_t *supla_thermostat_channel_create(const struct thermostat_channel
     if (controller_options.supported_modes == 0)
         controller_options.supported_modes = HVAC_CONTROLLER_MODE_CAPABILITY_HEAT_COOL;
 
-    if ((config->fallback_thermometer &&
-         !is_initialized_thermometer(config->fallback_thermometer)) ||
-        !is_initialized_relay(config->relay) ||
+    if (!is_initialized_relay(config->relay) ||
         !is_thermometer_channel(config->thermometer_channel) ||
         (config->heat_or_cold_source_channel &&
          (!hvac_source_channel_is_valid(config->heat_or_cold_source_channel) ||
@@ -1424,7 +1392,6 @@ supla_channel_t *supla_thermostat_channel_create(const struct thermostat_channel
         return NULL;
     }
 
-    data->fallback_thermometer = config->fallback_thermometer;
     data->relay = config->relay;
     data->supla_channel = channel;
     data->thermometer_channel = config->thermometer_channel;
