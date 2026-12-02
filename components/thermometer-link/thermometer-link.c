@@ -31,8 +31,10 @@ struct thermometer_link_state {
     TaskHandle_t poll_task;
     SemaphoreHandle_t sample_mutex;
     SemaphoreHandle_t task_stopped;
+    thermometer_t *fallback_thermometer;
     bool has_sample;
     float temperature_c;
+    esp_err_t read_error;
 };
 
 struct http_response {
@@ -131,16 +133,34 @@ static void thermometer_link_poll_task(void *arg)
 
     for (;;) {
         float temperature_c;
-        esp_err_t err = fetch_temperature(link->url, &temperature_c);
-        if (err != ESP_OK)
-            ESP_LOGW(TAG, "Thermometer request failed: %s", esp_err_to_name(err));
+        esp_err_t request_error = fetch_temperature(link->url, &temperature_c);
+        esp_err_t read_error = request_error;
+        bool has_sample = request_error == ESP_OK;
+
+        if (request_error != ESP_OK && state->fallback_thermometer) {
+            esp_err_t fallback_error =
+                thermometer_read(state->fallback_thermometer, &temperature_c);
+            if (fallback_error == ESP_OK) {
+                has_sample = true;
+                read_error = ESP_ERR_INVALID_RESPONSE;
+                ESP_LOGW(TAG, "Primary request failed (%s); using fallback temperature %.2f C",
+                         esp_err_to_name(request_error), (double)temperature_c);
+            } else {
+                read_error = fallback_error;
+                ESP_LOGW(TAG, "Primary request failed (%s); fallback read failed (%s)",
+                         esp_err_to_name(request_error), esp_err_to_name(read_error));
+            }
+        } else if (request_error != ESP_OK) {
+            ESP_LOGW(TAG, "Thermometer request failed: %s", esp_err_to_name(request_error));
+        }
 
         if (xSemaphoreTake(state->sample_mutex, portMAX_DELAY) != pdTRUE) {
             ESP_LOGE(TAG, "Failed to lock link thermometer sample");
         } else {
-            state->has_sample = err == ESP_OK;
+            state->has_sample = has_sample;
             if (state->has_sample)
                 state->temperature_c = temperature_c;
+            state->read_error = read_error;
             if (xSemaphoreGive(state->sample_mutex) != pdTRUE)
                 ESP_LOGE(TAG, "Failed to unlock link thermometer sample");
         }
@@ -171,8 +191,8 @@ static esp_err_t thermometer_link_read_measurements(void *context, float *temper
     if (!state || xSemaphoreTake(state->sample_mutex, portMAX_DELAY) != pdTRUE)
         return ESP_FAIL;
 
-    esp_err_t err = state->has_sample ? ESP_OK : ESP_ERR_INVALID_STATE;
-    if (err == ESP_OK)
+    esp_err_t err = state->read_error;
+    if (state->has_sample)
         *temperature_c = state->temperature_c;
     if (xSemaphoreGive(state->sample_mutex) != pdTRUE)
         err = ESP_FAIL;
@@ -196,6 +216,7 @@ esp_err_t thermometer_link_init(thermometer_link_t *link,
 
     state->sample_mutex = xSemaphoreCreateMutex();
     state->task_stopped = xSemaphoreCreateBinary();
+    state->read_error = ESP_ERR_INVALID_STATE;
     if (!state->sample_mutex || !state->task_stopped) {
         if (state->task_stopped)
             vSemaphoreDelete(state->task_stopped);
@@ -210,6 +231,17 @@ esp_err_t thermometer_link_init(thermometer_link_t *link,
     state->poll_interval = pdMS_TO_TICKS(interval_ms);
     if (state->poll_interval == 0)
         state->poll_interval = 1;
+    if (config->fallback_thermometer &&
+        (!config->fallback_thermometer->initialized ||
+         !config->fallback_thermometer->backend ||
+         !config->fallback_thermometer->backend->read_measurements ||
+         config->fallback_thermometer == &link->thermometer)) {
+        vSemaphoreDelete(state->task_stopped);
+        vSemaphoreDelete(state->sample_mutex);
+        free(state);
+        return ESP_ERR_INVALID_ARG;
+    }
+    state->fallback_thermometer = config->fallback_thermometer;
     link->url = config->url;
     link->state = state;
 

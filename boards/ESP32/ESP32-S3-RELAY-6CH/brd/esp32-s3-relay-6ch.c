@@ -95,13 +95,13 @@ static const char *channel_6_mode_options[] = {
         {}                                                          \
     }
 
-#define DEFINE_CHANNEL_SETTINGS(number, mode_options)                                             \
-    static setting_t channel_##number##_settings[] = { { .id = MODE_SETTING_ID,                   \
-                                                         .label = "Mode",                         \
-                                                         .type = SETTING_TYPE_ONEOF,              \
-                                                         .oneof = { .val = CHANNEL_MODE_RELAY,    \
-                                                                    .def = CHANNEL_MODE_RELAY,    \
-                                                                    .options = mode_options } },   \
+#define DEFINE_CHANNEL_SETTINGS(number, mode_options)                                            \
+    static setting_t channel_##number##_settings[] = { { .id = MODE_SETTING_ID,                  \
+                                                         .label = "Mode",                        \
+                                                         .type = SETTING_TYPE_ONEOF,             \
+                                                         .oneof = { .val = CHANNEL_MODE_RELAY,   \
+                                                                    .def = CHANNEL_MODE_RELAY,   \
+                                                                    .options = mode_options } }, \
                                                        {} }
 
 DEFINE_THERMOMETER_SETTINGS(0, 1);
@@ -182,8 +182,7 @@ static bool channel_uses_thermostat(int channel_index)
 static bool channel_uses_heat_output(int channel_index)
 {
     setting_t *mode = channel_setting(channel_index, MODE_SETTING_ID);
-    return channel_index == CHANNELS_COUNT - 1 && mode &&
-           mode->oneof.val == CHANNEL_MODE_HEATING;
+    return channel_index == CHANNELS_COUNT - 1 && mode && mode->oneof.val == CHANNEL_MODE_HEATING;
 }
 
 static void cleanup_hvac_source_channels(void)
@@ -280,6 +279,7 @@ static esp_err_t add_link_thermometers(supla_dev_t *dev)
 
         const struct thermometer_link_config link_config = {
             .url = link_setting->text.val,
+            .fallback_thermometer = &local_thermometer.thermometer,
             .poll_interval_ms = 10000,
         };
         esp_err_t err = thermometer_link_init(&link_thermometers[i], &link_config);
@@ -428,9 +428,8 @@ esp_err_t board_supla_init(supla_dev_t *dev)
         const struct hvac_source_channel_config source_config = {
             .relay = &board_relays[i],
             .poll_interval_ms = 250,
-            .enable_delay_seconds =
-                enable_delay_setting ? (uint32_t)enable_delay_setting->num.val :
-                                       DEFAULT_SOURCE_ENABLE_DELAY_SECONDS,
+            .enable_delay_seconds = enable_delay_setting ? (uint32_t)enable_delay_setting->num.val :
+                                                           DEFAULT_SOURCE_ENABLE_DELAY_SECONDS,
         };
         supla_channel_t *source = hvac_source_channel_create(dev, &source_config);
         if (!source) {
@@ -454,7 +453,6 @@ esp_err_t board_supla_init(supla_dev_t *dev)
 #ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
         if (channel_uses_thermostat(i)) {
             struct thermostat_channel_config thermostat_conf = {
-                .fallback_thermometer = &local_thermometer.thermometer,
                 .relay = &board_relays[i],
                 .thermometer_channel = local_temp_channel,
                 .heat_or_cold_source_channel = default_hvac_source_channel,

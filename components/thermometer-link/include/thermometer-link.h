@@ -16,8 +16,9 @@ struct thermometer_link_state;
  * @brief Asynchronous HTTP-link backend for the generic thermometer API.
  *
  * HTTP requests run on a dedicated task. Thermometer reads return the most
- * recent successful sample and report ESP_ERR_INVALID_STATE until the first
- * successful request. The URL is borrowed and must remain valid until
+ * recent successful primary or fallback sample. A valid fallback sample is
+ * returned with ESP_ERR_INVALID_RESPONSE to signal that the primary request
+ * failed. The URL and optional fallback thermometer are borrowed until
  * thermometer_link_deinit().
  */
 typedef struct thermometer_link {
@@ -31,6 +32,7 @@ typedef struct thermometer_link {
  */
 struct thermometer_link_config {
     const char *url; /**< Endpoint URL, borrowed until deinitialization. */
+    thermometer_t *fallback_thermometer; /**< Optional initialized fallback, borrowed. */
     uint32_t poll_interval_ms; /**< Refresh interval; 0 selects 10 seconds. */
 };
 
@@ -38,7 +40,9 @@ struct thermometer_link_config {
  * @brief Initialize a thermometer that polls JSON from an HTTP link.
  *
  * The endpoint must return a JSON object with `connected: true` and a numeric
- * `temperature` property.
+ * `temperature` property. If a request fails, the optional fallback is read;
+ * successful fallback measurements remain usable while returning
+ * ESP_ERR_INVALID_RESPONSE to signal the failed primary request.
  *
  * @param link Caller-owned backend storage.
  * @param config Link configuration; must not be NULL.
