@@ -27,20 +27,22 @@
 static const char *TAG = "thermometer-link";
 
 struct thermometer_link_state {
-    TickType_t poll_interval;
-    TaskHandle_t poll_task;
+    TickType_t        poll_interval;
+    TaskHandle_t      poll_task;
     SemaphoreHandle_t sample_mutex;
     SemaphoreHandle_t task_stopped;
-    thermometer_t *fallback_thermometer;
-    bool has_sample;
-    float temperature_c;
-    esp_err_t read_error;
+    thermometer_t    *fallback_thermometer;
+    uint8_t           retries;
+    uint8_t           consecutive_failures;
+    bool              has_sample;
+    float             temperature_c;
+    esp_err_t         read_error;
 };
 
 struct http_response {
-    char body[MAX_RESPONSE_SIZE + 1];
+    char   body[MAX_RESPONSE_SIZE + 1];
     size_t size;
-    bool too_large;
+    bool   too_large;
 };
 
 static esp_err_t response_event_handler(esp_http_client_event_t *event)
@@ -70,14 +72,13 @@ static esp_err_t parse_temperature(const char *json, float *temperature_c)
     if (!root)
         return ESP_ERR_INVALID_RESPONSE;
 
-    cJSON *connected = cJSON_GetObjectItem(root, "connected");
-    cJSON *temperature = cJSON_GetObjectItem(root, "temperature");
+    cJSON    *connected = cJSON_GetObjectItem(root, "connected");
+    cJSON    *temperature = cJSON_GetObjectItem(root, "temperature");
     esp_err_t err = ESP_OK;
     if (!connected || connected->type != cJSON_True) {
         err = ESP_ERR_INVALID_STATE;
     } else if (!temperature || temperature->type != cJSON_Number ||
-               !isfinite(temperature->valuedouble) ||
-               !isfinite((float)temperature->valuedouble)) {
+               !isfinite(temperature->valuedouble) || !isfinite((float)temperature->valuedouble)) {
         err = ESP_ERR_INVALID_RESPONSE;
     } else {
         *temperature_c = (float)temperature->valuedouble;
@@ -89,7 +90,7 @@ static esp_err_t parse_temperature(const char *json, float *temperature_c)
 
 static esp_err_t fetch_temperature(const char *url, float *temperature_c)
 {
-    struct http_response response = { 0 };
+    struct http_response     response = { 0 };
     esp_http_client_config_t config = {
         .url = url,
         .method = HTTP_METHOD_GET,
@@ -128,16 +129,27 @@ static esp_err_t fetch_temperature(const char *url, float *temperature_c)
 
 static void thermometer_link_poll_task(void *arg)
 {
-    thermometer_link_t *link = arg;
+    thermometer_link_t            *link = arg;
     struct thermometer_link_state *state = link->state;
 
     for (;;) {
-        float temperature_c;
+        float     temperature_c;
         esp_err_t request_error = fetch_temperature(link->url, &temperature_c);
         esp_err_t read_error = request_error;
-        bool has_sample = request_error == ESP_OK;
+        bool      has_sample = request_error == ESP_OK;
+        bool      use_fallback = false;
 
-        if (request_error != ESP_OK && state->fallback_thermometer) {
+        if (request_error == ESP_OK) {
+            state->consecutive_failures = 0;
+        } else {
+            if (state->consecutive_failures < UINT8_MAX)
+                state->consecutive_failures++;
+            uint8_t retry_limit = state->retries ? state->retries : 1;
+            use_fallback = state->fallback_thermometer &&
+                           state->consecutive_failures >= retry_limit;
+        }
+
+        if (use_fallback) {
             esp_err_t fallback_error =
                 thermometer_read(state->fallback_thermometer, &temperature_c);
             if (fallback_error == ESP_OK) {
@@ -177,7 +189,7 @@ static void thermometer_link_poll_task(void *arg)
 static esp_err_t thermometer_link_read_measurements(void *context, float *temperature_c,
                                                     float *humidity_percent)
 {
-    thermometer_link_t *link = context;
+    thermometer_link_t            *link = context;
     struct thermometer_link_state *state;
 
     if (!link)
@@ -203,7 +215,7 @@ static const thermometer_backend_t thermometer_link_backend = {
     .read_measurements = thermometer_link_read_measurements,
 };
 
-esp_err_t thermometer_link_init(thermometer_link_t *link,
+esp_err_t thermometer_link_init(thermometer_link_t                   *link,
                                 const struct thermometer_link_config *config)
 {
     if (!link || !config || !config->url || !config->url[0])
@@ -227,13 +239,13 @@ esp_err_t thermometer_link_init(thermometer_link_t *link,
     }
 
     uint32_t interval_ms = config->poll_interval_ms ? config->poll_interval_ms :
-                                                       DEFAULT_POLL_INTERVAL_MS;
+                                                      DEFAULT_POLL_INTERVAL_MS;
     state->poll_interval = pdMS_TO_TICKS(interval_ms);
     if (state->poll_interval == 0)
         state->poll_interval = 1;
+    state->retries = config->retries;
     if (config->fallback_thermometer &&
-        (!config->fallback_thermometer->initialized ||
-         !config->fallback_thermometer->backend ||
+        (!config->fallback_thermometer->initialized || !config->fallback_thermometer->backend ||
          !config->fallback_thermometer->backend->read_measurements ||
          config->fallback_thermometer == &link->thermometer)) {
         vSemaphoreDelete(state->task_stopped);
@@ -247,8 +259,8 @@ esp_err_t thermometer_link_init(thermometer_link_t *link,
 
     esp_err_t err = thermometer_init(&link->thermometer, &thermometer_link_backend, link);
     if (err == ESP_OK &&
-        xTaskCreate(thermometer_link_poll_task, "thermometer-link", POLL_TASK_STACK_SIZE,
-                    link, tskIDLE_PRIORITY + 1, &state->poll_task) != pdPASS)
+        xTaskCreate(thermometer_link_poll_task, "thermometer-link", POLL_TASK_STACK_SIZE, link,
+                    tskIDLE_PRIORITY + 1, &state->poll_task) != pdPASS)
         err = ESP_ERR_NO_MEM;
     if (err != ESP_OK) {
         if (link->thermometer.initialized)

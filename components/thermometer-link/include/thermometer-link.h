@@ -16,14 +16,15 @@ struct thermometer_link_state;
  * @brief Asynchronous HTTP-link backend for the generic thermometer API.
  *
  * HTTP requests run on a dedicated task. Thermometer reads return the most
- * recent successful primary or fallback sample. A valid fallback sample is
- * returned with ESP_ERR_INVALID_RESPONSE to signal that the primary request
- * failed. The URL and optional fallback thermometer are borrowed until
+ * recent successful primary or fallback sample. After the configured number
+ * of consecutive primary request failures, a valid fallback sample is returned
+ * with ESP_ERR_INVALID_RESPONSE to signal the primary failure. The URL and
+ * optional fallback thermometer are borrowed until
  * thermometer_link_deinit().
  */
 typedef struct thermometer_link {
-    thermometer_t thermometer;
-    const char *url;
+    thermometer_t                  thermometer;
+    const char                    *url;
     struct thermometer_link_state *state;
 } thermometer_link_t;
 
@@ -31,24 +32,27 @@ typedef struct thermometer_link {
  * @brief Configuration for an HTTP-link thermometer.
  */
 struct thermometer_link_config {
-    const char *url; /**< Endpoint URL, borrowed until deinitialization. */
+    const char    *url;                  /**< Endpoint URL, borrowed until deinitialization. */
+    uint32_t       poll_interval_ms;     /**< Refresh interval; 0 selects 10 seconds. */
     thermometer_t *fallback_thermometer; /**< Optional initialized fallback, borrowed. */
-    uint32_t poll_interval_ms; /**< Refresh interval; 0 selects 10 seconds. */
+    uint8_t        retries;              /**< Consecutive failures before fallback; 0 means 1. */
 };
 
 /**
  * @brief Initialize a thermometer that polls JSON from an HTTP link.
  *
  * The endpoint must return a JSON object with `connected: true` and a numeric
- * `temperature` property. If a request fails, the optional fallback is read;
- * successful fallback measurements remain usable while returning
- * ESP_ERR_INVALID_RESPONSE to signal the failed primary request.
+ * `temperature` property. After @c retries consecutive requests fail, the
+ * optional fallback is read. A zero @c retries value uses the fallback on the
+ * first failure. Successful fallback measurements remain usable while
+ * returning ESP_ERR_INVALID_RESPONSE to signal the failed primary request. Any
+ * successful primary request resets the consecutive failure count.
  *
  * @param link Caller-owned backend storage.
  * @param config Link configuration; must not be NULL.
  * @return ESP_OK on success, or an ESP-IDF error code.
  */
-esp_err_t thermometer_link_init(thermometer_link_t *link,
+esp_err_t thermometer_link_init(thermometer_link_t                   *link,
                                 const struct thermometer_link_config *config);
 
 /**

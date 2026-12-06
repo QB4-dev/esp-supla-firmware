@@ -281,6 +281,7 @@ static esp_err_t add_link_thermometers(supla_dev_t *dev)
             .url = link_setting->text.val,
             .fallback_thermometer = &local_thermometer.thermometer,
             .poll_interval_ms = 10000,
+            .retries = 10,
         };
         esp_err_t err = thermometer_link_init(&link_thermometers[i], &link_config);
         if (err != ESP_OK) {
