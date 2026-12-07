@@ -21,7 +21,9 @@ static esp_err_t thermometer_ds3231_read_measurements(void *context, float *temp
     if (!isfinite(temperature))
         return ESP_ERR_INVALID_RESPONSE;
 
-    *temperature_c = temperature;
+    *temperature_c = temperature + sensor->temp_offset;
+    if (!isfinite(*temperature_c))
+        return ESP_ERR_INVALID_RESPONSE;
     return ESP_OK;
 }
 

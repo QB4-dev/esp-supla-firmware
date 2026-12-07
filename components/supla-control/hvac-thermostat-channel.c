@@ -908,12 +908,14 @@ static int thermostat_config_set(supla_channel_t *channel, TSDS_SetChannelConfig
 {
     struct thermostat_channel_data *data = supla_channel_get_data(channel);
     supla_channel_config_t          thermometer_config;
+    int channel_number = supla_channel_get_assigned_number(channel);
     int thermometer_number = supla_channel_get_assigned_number(data->thermometer_channel);
-    int aux_thermometer_number = 0;
+    int aux_thermometer_number = channel_number;
     TChannelConfig_HVAC hvac_config = {};
     esp_err_t           store_rc;
 
-    if (thermometer_number < 0 ||
+    if (channel_number < 0 || channel_number > UINT8_MAX || thermometer_number < 0 ||
+        thermometer_number > UINT8_MAX ||
         supla_channel_get_config(data->thermometer_channel, &thermometer_config) !=
             SUPLA_RESULT_TRUE ||
         !is_thermometer_channel(data->thermometer_channel)) {
@@ -923,7 +925,8 @@ static int thermostat_config_set(supla_channel_t *channel, TSDS_SetChannelConfig
     }
     if (data->aux_thermometer_channel) {
         aux_thermometer_number = supla_channel_get_assigned_number(data->aux_thermometer_channel);
-        if (aux_thermometer_number < 0 || aux_thermometer_number == thermometer_number ||
+        if (aux_thermometer_number < 0 || aux_thermometer_number > UINT8_MAX ||
+            aux_thermometer_number == thermometer_number ||
             !is_thermometer_channel(data->aux_thermometer_channel)) {
             ESP_LOGE(TAG, "ch[%d]: aux thermometer must be added before the thermostat",
                      supla_channel_get_assigned_number(channel));
@@ -937,6 +940,7 @@ static int thermostat_config_set(supla_channel_t *channel, TSDS_SetChannelConfig
         hvac_config = data->nvs_state.hvac_config;
     hvac_config.MainThermometerChannelNo = thermometer_number;
     hvac_config.AuxThermometerChannelNo = aux_thermometer_number;
+    hvac_config.BinarySensorChannelNo = channel_number;
     hvac_config.AuxThermometerType = data->aux_thermometer_type;
     hvac_config.HeatOrColdSourceSwitchChannelId = 0;
     hvac_config.ParameterFlags.HeatOrColdSourceSwitchReadonly = 0;

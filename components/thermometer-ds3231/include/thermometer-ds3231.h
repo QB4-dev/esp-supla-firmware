@@ -9,7 +9,8 @@
  */
 typedef struct thermometer_ds3231 {
     thermometer_t thermometer;
-    i2c_dev_t    *i2c_dev; // initialized I2C device handle
+    i2c_dev_t    *i2c_dev;     // initialized I2C device handle
+    int8_t        temp_offset; // Degrees Celsius added to each raw temperature reading
 } thermometer_ds3231_t;
 
 /**
