@@ -23,6 +23,7 @@ static const char *TAG = "BSP";
 
 #define LED_SETTINGS_GR "LED"
 #define HVAC_SOURCE_SETTINGS_GR "HVAC"
+#define RTC_SETTINGS_GR "RTC"
 #define CHANNELS_COUNT 6
 
 static const char *led_state_labels[] = { [0] = "ON", [1] = "OFF", NULL };
@@ -49,6 +50,13 @@ static i2c_dev_t            ds3231_rtc;
 static thermometer_ds3231_t local_thermometer = { .i2c_dev = &ds3231_rtc };
 static supla_channel_t     *local_temp_channel;
 static char                 remote_hvac_source_shared_secret[65];
+static setting_t            local_thermometer_settings[] = {
+    { .id = "OFFSET",
+                 .label = "Temperature offset",
+                 .type = SETTING_TYPE_NUM,
+                 .num = { 0, 0, { -20, 20 } } },
+    {},
+};
 
 #ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
 enum channel_mode {
@@ -191,6 +199,7 @@ static esp_err_t remote_hvac_source_settings_get(uint32_t *group_id, const char 
 #ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
 static const settings_group_t board_settings_pack[] = {
     { .id = LED_SETTINGS_GR, .label = "Led settings", .settings = led_settings },
+    { .id = RTC_SETTINGS_GR, .label = "RTC thermometer", .settings = local_thermometer_settings },
     { .id = HVAC_SOURCE_SETTINGS_GR, .label = "HVAC source", .settings = hvac_source_settings },
     CHANNEL_SETTINGS_GROUP(1),
     CHANNEL_SETTINGS_GROUP(2),
@@ -242,6 +251,7 @@ static setting_t *thermometer_setting(int thermometer_index, const char *setting
 #else
 static const settings_group_t board_settings_pack[] = {
     { .id = LED_SETTINGS_GR, .label = "Led settings", .settings = led_settings },
+    { .id = RTC_SETTINGS_GR, .label = "RTC thermometer", .settings = local_thermometer_settings },
     { .id = HVAC_SOURCE_SETTINGS_GR, .label = "HVAC source", .settings = hvac_source_settings },
     {},
 };
@@ -286,6 +296,13 @@ static button_t btn = { .gpio = GPIO_NUM_0, .callback = button_cb };
 
 static esp_err_t add_local_thermometer(supla_dev_t *dev)
 {
+    setting_t *offset_setting = settings_pack_find(bsp->settings_pack, RTC_SETTINGS_GR, "OFFSET");
+    if (!offset_setting || offset_setting->num.val < -20 || offset_setting->num.val > 20) {
+        ESP_LOGE(TAG, "Invalid local RTC thermometer offset setting");
+        return ESP_ERR_INVALID_ARG;
+    }
+    local_thermometer.temp_offset = (int8_t)offset_setting->num.val;
+
     esp_err_t err = thermometer_ds3231_init(&local_thermometer);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to initialize local DS3231 thermometer: %s", esp_err_to_name(err));
