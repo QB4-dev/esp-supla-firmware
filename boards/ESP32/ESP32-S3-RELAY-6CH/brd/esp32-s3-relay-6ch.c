@@ -59,6 +59,19 @@ static setting_t            local_thermometer_settings[] = {
 };
 
 #ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+static supla_channel_t *board_thermostat_channels[CHANNELS_COUNT];
+static supla_channel_t *board_hvac_source_channels[CHANNELS_COUNT];
+static size_t           board_hvac_source_channel_count;
+
+#define THERMOMETERS_COUNT 6
+#define THERMOMETER_SETTINGS_ID "TH"
+#define CAPTION_SETTING_ID "CAPTION"
+#define LINK_SETTING_ID "LINK"
+#define MODE_SETTING_ID "MODE"
+#define SOURCE_ENABLE_DELAY_SETTING_ID "ENABLE_DELAY"
+#define DEFAULT_SOURCE_ENABLE_DELAY_SECONDS 10
+#define MAX_SOURCE_ENABLE_DELAY_SECONDS 3600
+
 enum channel_mode {
     CHANNEL_MODE_RELAY,
     CHANNEL_MODE_THERMOSTAT,
@@ -610,6 +623,8 @@ esp_err_t board_supla_init(supla_dev_t *dev)
             board_thermostat_channels[i] = thermostat_channel;
             continue;
         }
+        if (channel_uses_heat_output(i))
+            continue;
 #endif
         struct relay_channel_config channel_conf = relay_channel_conf;
         channel_conf.relay = &board_relays[i];
