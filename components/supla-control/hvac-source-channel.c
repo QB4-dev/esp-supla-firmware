@@ -5,6 +5,9 @@
  */
 
 #include "hvac-source-channel.h"
+#include "supla-hvac-source-internal.h"
+
+#include <hvac-source-relay.h>
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
@@ -28,7 +31,8 @@ struct hvac_source_thermostat {
 typedef struct hvac_source_channel hvac_source_channel_t;
 
 struct hvac_source_channel {
-    relay_t                       *relay;
+    supla_hvac_source_channel_t    api;
+    hvac_source_relay_t            output;
     supla_channel_t               *channel;
     struct hvac_source_thermostat *thermostats;
     uint32_t                       poll_interval_ms;
@@ -41,6 +45,10 @@ struct hvac_source_channel {
     bool                           relay_state;
     bool                           relay_value_valid;
     bool                           reported_relay_state;
+};
+
+static const supla_hvac_source_backend_t hvac_source_channel_backend = {
+    .move_thermostat = hvac_source_channel_move_thermostat,
 };
 
 static bool is_initialized_relay(const relay_t *relay)
@@ -105,7 +113,7 @@ static esp_err_t hvac_source_channel_refresh_locked(hvac_source_channel_t *sourc
         return hvac_source_channel_publish_relay_state_locked(source, false);
 
     source->enable_delay_pending = false;
-    esp_err_t err = relay_set_state(source->relay, any_heating);
+    esp_err_t err = hvac_source_set_state(&source->output.source, any_heating);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "ch[%d]: failed to set relay: %s", hvac_source_channel_id(source),
                  esp_err_to_name(err));
@@ -113,8 +121,7 @@ static esp_err_t hvac_source_channel_refresh_locked(hvac_source_channel_t *sourc
     }
 
     source->relay_state = any_heating;
-    ESP_LOGI(TAG, "ch[%d]: relay %s", hvac_source_channel_id(source),
-             any_heating ? "ON" : "OFF");
+    ESP_LOGI(TAG, "ch[%d]: relay %s", hvac_source_channel_id(source), any_heating ? "ON" : "OFF");
     return hvac_source_channel_publish_relay_state_locked(source, false);
 }
 
@@ -326,16 +333,22 @@ supla_channel_t *hvac_source_channel_create(supla_dev_t                         
         return NULL;
     }
 
-    source->relay = config->relay;
     source->poll_interval_ms = config->poll_interval_ms ? config->poll_interval_ms :
                                                           DEFAULT_POLL_INTERVAL_MS;
-    source->enable_delay_us =
-        (uint64_t)config->enable_delay_seconds * MICROSECONDS_PER_SECOND;
+    source->enable_delay_us = (uint64_t)config->enable_delay_seconds * MICROSECONDS_PER_SECOND;
     timer_args.arg = source;
 
-    esp_err_t err = relay_off(source->relay);
+    esp_err_t err = hvac_source_relay_init(&source->output, config->relay);
+    if (err == ESP_OK)
+        err = hvac_source_set_state(&source->output.source, false);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to turn off physical relay: %s", esp_err_to_name(err));
+        if (source->output.source.initialized) {
+            esp_err_t cleanup_err = hvac_source_relay_deinit(&source->output);
+            if (cleanup_err != ESP_OK)
+                ESP_LOGE(TAG, "Failed to release physical relay source: %s",
+                         esp_err_to_name(cleanup_err));
+        }
         vSemaphoreDelete(source->mutex);
         free(source);
         return NULL;
@@ -344,6 +357,10 @@ supla_channel_t *hvac_source_channel_create(supla_dev_t                         
     err = esp_timer_create(&timer_args, &source->timer);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to create polling timer: %s", esp_err_to_name(err));
+        esp_err_t cleanup_err = hvac_source_relay_deinit(&source->output);
+        if (cleanup_err != ESP_OK)
+            ESP_LOGE(TAG, "Failed to release physical relay source: %s",
+                     esp_err_to_name(cleanup_err));
         vSemaphoreDelete(source->mutex);
         free(source);
         return NULL;
@@ -353,19 +370,27 @@ supla_channel_t *hvac_source_channel_create(supla_dev_t                         
     if (!channel) {
         ESP_LOGE(TAG, "Failed to create HVAC source SUPLA channel");
         esp_timer_delete(source->timer);
+        esp_err_t cleanup_err = hvac_source_relay_deinit(&source->output);
+        if (cleanup_err != ESP_OK)
+            ESP_LOGE(TAG, "Failed to release physical relay source: %s",
+                     esp_err_to_name(cleanup_err));
         vSemaphoreDelete(source->mutex);
         free(source);
         return NULL;
     }
 
     source->channel = channel;
-    supla_channel_set_data(channel, source);
+    supla_hvac_source_register(channel, &source->api, &hvac_source_channel_backend);
     if (supla_dev_add_channel(dev, channel) != SUPLA_RESULT_TRUE) {
         ESP_LOGE(TAG, "ch[%d]: failed to register SUPLA channel",
                  supla_channel_get_assigned_number(channel));
         supla_channel_set_data(channel, NULL);
         supla_channel_free(channel);
         esp_timer_delete(source->timer);
+        esp_err_t cleanup_err = hvac_source_relay_deinit(&source->output);
+        if (cleanup_err != ESP_OK)
+            ESP_LOGE(TAG, "Failed to release physical relay source: %s",
+                     esp_err_to_name(cleanup_err));
         vSemaphoreDelete(source->mutex);
         free(source);
         return NULL;
@@ -399,7 +424,7 @@ esp_err_t hvac_source_channel_set_enabled(supla_channel_t *source_channel, bool 
         if (stop_err != ESP_OK)
             ESP_LOGE(TAG, "ch[%d]: failed to stop polling timer: %s",
                      hvac_source_channel_id(source), esp_err_to_name(stop_err));
-        esp_err_t relay_err = relay_off(source->relay);
+        esp_err_t relay_err = hvac_source_set_state(&source->output.source, false);
         if (relay_err == ESP_OK) {
             if (source->relay_state)
                 ESP_LOGI(TAG, "ch[%d]: relay OFF", hvac_source_channel_id(source));
@@ -423,7 +448,7 @@ esp_err_t hvac_source_channel_set_enabled(supla_channel_t *source_channel, bool 
             source->enabled = false;
             source->enable_delay_pending = false;
             esp_timer_stop(source->timer);
-            esp_err_t relay_err = relay_off(source->relay);
+            esp_err_t relay_err = hvac_source_set_state(&source->output.source, false);
             if (relay_err == ESP_OK) {
                 source->relay_state = false;
                 esp_err_t publish_err =
@@ -464,6 +489,10 @@ esp_err_t hvac_source_channel_delete(supla_channel_t *source_channel)
         return err;
 
     err = esp_timer_delete(source->timer);
+    if (err != ESP_OK)
+        return err;
+
+    err = hvac_source_relay_deinit(&source->output);
     if (err != ESP_OK)
         return err;
 

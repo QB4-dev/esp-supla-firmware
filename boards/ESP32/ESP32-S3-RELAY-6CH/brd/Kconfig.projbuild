@@ -5,6 +5,7 @@ config BSP_RELAY_6CH_ENABLE_HVAC
     default n
     help
         Enable per-channel Relay/Thermostat settings and linked thermometer
-        support. When disabled, the board registers six relay channels only.
+        support. The remote HVAC source has a separate board setting and is
+        available regardless of this option.
 
 endmenu

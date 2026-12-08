@@ -1,6 +1,7 @@
 #include <sdkconfig.h>
 #include <stdio.h>
 #include <stdbool.h>
+#include <string.h>
 #include <freertos/FreeRTOS.h>
 #include "freertos/event_groups.h"
 
@@ -15,11 +16,13 @@
 #include <thermometer-link.h>
 #include <hvac-thermostat-channel.h>
 #include <hvac-source-channel.h>
+#include <remote-hvac-source-channel.h>
 #include <relay-gpio.h>
 
 static const char *TAG = "BSP";
 
 #define LED_SETTINGS_GR "LED"
+#define REMOTE_HVAC_SOURCE_SETTINGS_GR "RMT"
 
 static const char *led_state_labels[] = { [0] = "ON", [1] = "OFF", NULL };
 static setting_t   led_settings[] = { { .id = "ONLINE",
@@ -29,8 +32,10 @@ static setting_t   led_settings[] = { { .id = "ONLINE",
                                       {} };
 
 #define CHANNELS_COUNT 6
+
 static relay_t             board_relays[CHANNELS_COUNT];
 static supla_channel_t    *board_relay_channels[CHANNELS_COUNT];
+static supla_channel_t    *board_remote_hvac_source_channel;
 static relay_gpio_config_t board_relay_gpio_configs[CHANNELS_COUNT] = {
     { .gpio_num = GPIO_NUM_1, .active_high = true },
     { .gpio_num = GPIO_NUM_2, .active_high = true },
@@ -43,6 +48,60 @@ static relay_gpio_config_t board_relay_gpio_configs[CHANNELS_COUNT] = {
 static i2c_dev_t            ds3231_rtc;
 static thermometer_ds3231_t local_thermometer = { .i2c_dev = &ds3231_rtc };
 static supla_channel_t     *local_temp_channel;
+static char                 remote_hvac_source_shared_secret[65];
+static setting_t            remote_hvac_source_settings[] = {
+    { .id = "EN",
+                 .label = "Enable remote HVAC source",
+                 .type = SETTING_TYPE_BOOL,
+                 .boolean = { .val = false, .def = false } },
+    { .id = "ID",
+                 .label = "group ID",
+                 .type = SETTING_TYPE_NUM,
+                 .num = { 1, 1, { 1, 2147483647 } } },
+    { .id = "KEY",
+                 .label = "Shared key (16-64 bytes)",
+                 .type = SETTING_TYPE_TEXT,
+                 .text = { .val = remote_hvac_source_shared_secret,
+                           .def = "",
+                           .len = sizeof(remote_hvac_source_shared_secret) } },
+    { .id = "DELAY",
+                 .label = "Enable delay (seconds)",
+                 .type = SETTING_TYPE_NUM,
+                 .num = { 10, 10, { 0, 3600 } } },
+    {},
+};
+
+static bool remote_hvac_source_is_enabled(void)
+{
+    setting_t *setting =
+        settings_pack_find(bsp->settings_pack, REMOTE_HVAC_SOURCE_SETTINGS_GR, "EN");
+    return setting && setting->boolean.val;
+}
+
+static esp_err_t remote_hvac_source_settings_get(uint32_t *group_id, const char **secret)
+{
+    setting_t *group_id_setting =
+        settings_pack_find(bsp->settings_pack, REMOTE_HVAC_SOURCE_SETTINGS_GR, "ID");
+    setting_t *secret_setting =
+        settings_pack_find(bsp->settings_pack, REMOTE_HVAC_SOURCE_SETTINGS_GR, "KEY");
+    if (!group_id_setting || !secret_setting || group_id_setting->num.val <= 0 ||
+        !secret_setting->text.val || !secret_setting->text.val[0]) {
+        ESP_LOGE(TAG, "Remote HVAC source requires a valid group ID and shared key");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    size_t secret_length =
+        strnlen(secret_setting->text.val, sizeof(remote_hvac_source_shared_secret));
+    if (secret_length < 16 || secret_length > 64) {
+        ESP_LOGE(TAG, "Remote HVAC source shared key must be 16-64 bytes (got %u)",
+                 (unsigned)secret_length);
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    *group_id = (uint32_t)group_id_setting->num.val;
+    *secret = secret_setting->text.val;
+    return ESP_OK;
+}
 
 #ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
 static supla_channel_t *board_thermostat_channels[CHANNELS_COUNT];
@@ -50,13 +109,6 @@ static supla_channel_t *board_hvac_source_channels[CHANNELS_COUNT];
 static size_t           board_hvac_source_channel_count;
 
 #define THERMOMETERS_COUNT 6
-#define THERMOMETER_SETTINGS_ID "TH"
-#define CAPTION_SETTING_ID "CAPTION"
-#define LINK_SETTING_ID "LINK"
-#define MODE_SETTING_ID "MODE"
-#define SOURCE_ENABLE_DELAY_SETTING_ID "ENABLE_DELAY"
-#define DEFAULT_SOURCE_ENABLE_DELAY_SECONDS 10
-#define MAX_SOURCE_ENABLE_DELAY_SECONDS 3600
 
 enum channel_mode {
     CHANNEL_MODE_RELAY, //
@@ -80,13 +132,13 @@ static const char *channel_6_mode_options[] = {
 
 #define DEFINE_THERMOMETER_SETTINGS(index, number)                  \
     static setting_t thermometer_##number##_settings[] = {          \
-        { .id = CAPTION_SETTING_ID,                                 \
+        { .id = "CAPTION",                                          \
           .label = "Caption",                                       \
           .type = SETTING_TYPE_TEXT,                                \
           .text = { .val = thermometer_captions[index],             \
                     .def = "Link " #number,                         \
                     .len = sizeof(thermometer_captions[index]) } }, \
-        { .id = LINK_SETTING_ID,                                    \
+        { .id = "LINK",                                             \
           .label = "Link",                                          \
           .type = SETTING_TYPE_TEXT,                                \
           .text = { .val = thermometer_links[index],                \
@@ -96,7 +148,7 @@ static const char *channel_6_mode_options[] = {
     }
 
 #define DEFINE_CHANNEL_SETTINGS(number, mode_options)                                            \
-    static setting_t channel_##number##_settings[] = { { .id = MODE_SETTING_ID,                  \
+    static setting_t channel_##number##_settings[] = { { .id = "MODE",                           \
                                                          .label = "Mode",                        \
                                                          .type = SETTING_TYPE_ONEOF,             \
                                                          .oneof = { .val = CHANNEL_MODE_RELAY,   \
@@ -118,24 +170,22 @@ DEFINE_CHANNEL_SETTINGS(4, channel_mode_options);
 DEFINE_CHANNEL_SETTINGS(5, channel_mode_options);
 
 static setting_t channel_6_settings[] = {
-    { .id = MODE_SETTING_ID,
+    { .id = "MODE",
       .label = "Mode",
       .type = SETTING_TYPE_ONEOF,
       .oneof = { .val = CHANNEL_MODE_RELAY,
                  .def = CHANNEL_MODE_RELAY,
                  .options = channel_6_mode_options } },
-    { .id = SOURCE_ENABLE_DELAY_SETTING_ID,
+    { .id = "DELAY",
       .label = "Source enable delay (seconds)",
       .type = SETTING_TYPE_NUM,
-      .num = { DEFAULT_SOURCE_ENABLE_DELAY_SECONDS,
-               DEFAULT_SOURCE_ENABLE_DELAY_SECONDS,
-               { 0, MAX_SOURCE_ENABLE_DELAY_SECONDS } } },
+      .num = { 10, 10, { 0, 3600 } } },
     {},
 };
 
-#define THERMOMETER_SETTINGS_GROUP(number)   \
-    { .id = THERMOMETER_SETTINGS_ID #number, \
-      .label = "Thermometer " #number,       \
+#define THERMOMETER_SETTINGS_GROUP(number) \
+    { .id = "TH" #number,                  \
+      .label = "Thermometer " #number,     \
       .settings = thermometer_##number##_settings }
 
 #define CHANNEL_SETTINGS_GROUP(number) \
@@ -143,6 +193,9 @@ static setting_t channel_6_settings[] = {
 
 static const settings_group_t board_settings_pack[] = {
     { .id = LED_SETTINGS_GR, .label = "Led settings", .settings = led_settings },
+    { .id = REMOTE_HVAC_SOURCE_SETTINGS_GR,
+      .label = "Remote HVAC source",
+      .settings = remote_hvac_source_settings },
     THERMOMETER_SETTINGS_GROUP(1),
     THERMOMETER_SETTINGS_GROUP(2),
     THERMOMETER_SETTINGS_GROUP(3),
@@ -175,13 +228,13 @@ static setting_t *channel_setting(int channel_index, const char *setting_id)
 
 static bool channel_uses_thermostat(int channel_index)
 {
-    setting_t *mode = channel_setting(channel_index, MODE_SETTING_ID);
+    setting_t *mode = channel_setting(channel_index, "MODE");
     return mode && mode->oneof.val == CHANNEL_MODE_THERMOSTAT;
 }
 
 static bool channel_uses_heat_output(int channel_index)
 {
-    setting_t *mode = channel_setting(channel_index, MODE_SETTING_ID);
+    setting_t *mode = channel_setting(channel_index, "MODE");
     return channel_index == CHANNELS_COUNT - 1 && mode && mode->oneof.val == CHANNEL_MODE_HEATING;
 }
 
@@ -205,6 +258,9 @@ static setting_t *thermometer_setting(int thermometer_index, const char *setting
 #else
 static const settings_group_t board_settings_pack[] = {
     { .id = LED_SETTINGS_GR, .label = "Led settings", .settings = led_settings },
+    { .id = REMOTE_HVAC_SOURCE_SETTINGS_GR,
+      .label = "RMT-HVAC",
+      .settings = remote_hvac_source_settings },
     {},
 };
 #endif
@@ -273,7 +329,7 @@ static esp_err_t add_local_thermometer(supla_dev_t *dev)
 static esp_err_t add_link_thermometers(supla_dev_t *dev)
 {
     for (int i = 0; i < THERMOMETERS_COUNT; i++) {
-        setting_t *link_setting = thermometer_setting(i, LINK_SETTING_ID);
+        setting_t *link_setting = thermometer_setting(i, "LINK");
         if (!link_setting || !link_setting->text.val || !link_setting->text.val[0])
             continue;
 
@@ -290,7 +346,7 @@ static esp_err_t add_link_thermometers(supla_dev_t *dev)
             return err;
         }
 
-        setting_t *caption_setting = thermometer_setting(i, CAPTION_SETTING_ID);
+        setting_t                              *caption_setting = thermometer_setting(i, "CAPTION");
         const struct thermometer_channel_config channel_config = {
             .thermometer = &link_thermometers[i].thermometer,
             .default_caption =
@@ -349,6 +405,7 @@ esp_err_t board_early_init(void)
 
     ESP_ERROR_CHECK(button_init(&btn));
     settings_nvs_read(bsp->settings_pack);
+    remote_hvac_source_shared_secret[sizeof(remote_hvac_source_shared_secret) - 1] = '\0';
     settings_pack_print(bsp->settings_pack);
 
     for (int i = 0; i < CHANNELS_COUNT; i++) {
@@ -424,13 +481,12 @@ esp_err_t board_supla_init(supla_dev_t *dev)
         if (!channel_uses_heat_output(i))
             continue;
 
-        setting_t *enable_delay_setting =
-            channel_setting(CHANNELS_COUNT - 1, SOURCE_ENABLE_DELAY_SETTING_ID);
+        setting_t *enable_delay_setting = channel_setting(CHANNELS_COUNT - 1, "DELAY");
         const struct hvac_source_channel_config source_config = {
             .relay = &board_relays[i],
             .poll_interval_ms = 250,
             .enable_delay_seconds = enable_delay_setting ? (uint32_t)enable_delay_setting->num.val :
-                                                           DEFAULT_SOURCE_ENABLE_DELAY_SECONDS,
+                                                           10,
         };
         supla_channel_t *source = hvac_source_channel_create(dev, &source_config);
         if (!source) {
@@ -444,6 +500,41 @@ esp_err_t board_supla_init(supla_dev_t *dev)
             default_hvac_source_channel = source;
     }
 #endif
+
+    if (remote_hvac_source_is_enabled()) {
+#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+        default_hvac_source_channel = NULL;
+#endif
+        uint32_t    group_id;
+        const char *secret;
+        err = remote_hvac_source_settings_get(&group_id, &secret);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG,
+                     "Skipping optional remote HVAC source channel because settings are invalid");
+        } else {
+            setting_t *enable_delay_setting =
+                settings_pack_find(bsp->settings_pack, REMOTE_HVAC_SOURCE_SETTINGS_GR, "DELAY");
+            const struct remote_hvac_source_channel_config source_config = {
+                .poll_interval_ms = 250,
+                .enable_delay_seconds =
+                    enable_delay_setting ? (uint32_t)enable_delay_setting->num.val : 10,
+                .group_id = group_id,
+                .shared_secret = secret,
+                .heartbeat_interval_ms = 2000,
+            };
+            board_remote_hvac_source_channel =
+                remote_hvac_source_channel_create(dev, &source_config);
+            if (!board_remote_hvac_source_channel) {
+                ESP_LOGE(TAG,
+                         "Failed to create optional remote HVAC source channel; continuing without it");
+            }
+#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+            else {
+                default_hvac_source_channel = board_remote_hvac_source_channel;
+            }
+#endif
+        }
+    }
 
     const struct relay_channel_config relay_channel_conf = {
         .default_function = SUPLA_CHANNELFNC_POWERSWITCH,
@@ -512,6 +603,15 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     }
 #endif
 
+    if (board_remote_hvac_source_channel) {
+        err = remote_hvac_source_channel_set_enabled(board_remote_hvac_source_channel, true);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to enable remote HVAC source: %s", esp_err_to_name(err));
+            remote_hvac_source_channel_set_enabled(board_remote_hvac_source_channel, false);
+            return err;
+        }
+    }
+
     ESP_LOGI(TAG, "board init completed OK");
     return ESP_OK;
 }
@@ -567,14 +667,24 @@ esp_err_t board_on_config_mode_init(void)
     }
 #endif
 
+    if (board_remote_hvac_source_channel) {
+        esp_err_t rc =
+            remote_hvac_source_channel_set_enabled(board_remote_hvac_source_channel, false);
+        if (rc != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to disable remote HVAC source: %s", esp_err_to_name(rc));
+            if (result == ESP_OK)
+                result = rc;
+        }
+    }
+
     return result;
 }
 
 esp_err_t board_on_config_mode_exit(void)
 {
-#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
     esp_err_t result = ESP_OK;
 
+#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
     for (size_t i = 0; i < board_hvac_source_channel_count; i++) {
         esp_err_t rc = hvac_source_channel_set_enabled(board_hvac_source_channels[i], true);
         if (rc != ESP_OK) {
@@ -585,7 +695,16 @@ esp_err_t board_on_config_mode_exit(void)
         }
     }
 
-    return result;
 #endif
-    return ESP_OK;
+
+    if (board_remote_hvac_source_channel) {
+        esp_err_t rc =
+            remote_hvac_source_channel_set_enabled(board_remote_hvac_source_channel, true);
+        if (rc != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to enable remote HVAC source: %s", esp_err_to_name(rc));
+            if (result == ESP_OK)
+                result = rc;
+        }
+    }
+    return result;
 }
