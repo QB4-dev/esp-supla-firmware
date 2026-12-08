@@ -138,13 +138,13 @@ static void thermometer_link_poll_task(void *arg)
         esp_err_t read_error = request_error;
         bool      has_sample = request_error == ESP_OK;
         bool      use_fallback = false;
+        uint8_t   retry_limit = state->retries ? state->retries : 1;
 
         if (request_error == ESP_OK) {
             state->consecutive_failures = 0;
         } else {
             if (state->consecutive_failures < UINT8_MAX)
                 state->consecutive_failures++;
-            uint8_t retry_limit = state->retries ? state->retries : 1;
             use_fallback = state->fallback_thermometer &&
                            state->consecutive_failures >= retry_limit;
         }
@@ -154,16 +154,23 @@ static void thermometer_link_poll_task(void *arg)
                 thermometer_read(state->fallback_thermometer, &temperature_c);
             if (fallback_error == ESP_OK) {
                 has_sample = true;
-                read_error = ESP_ERR_INVALID_RESPONSE;
-                ESP_LOGW(TAG, "Primary request failed (%s); using fallback temperature %.2f C",
-                         esp_err_to_name(request_error), (double)temperature_c);
+                read_error = ESP_ERR_INVALID_STATE;
+                ESP_LOGW(
+                    TAG,
+                    "Link thermometer request %u/%u failed (%s); using fallback temperature %.2f C",
+                    (unsigned)state->consecutive_failures, (unsigned)retry_limit,
+                    esp_err_to_name(request_error), (double)temperature_c);
             } else {
                 read_error = fallback_error;
-                ESP_LOGW(TAG, "Primary request failed (%s); fallback read failed (%s)",
+                ESP_LOGW(TAG,
+                         "Link thermometer request %u/%u failed (%s); fallback read failed (%s)",
+                         (unsigned)state->consecutive_failures, (unsigned)retry_limit,
                          esp_err_to_name(request_error), esp_err_to_name(read_error));
             }
         } else if (request_error != ESP_OK) {
-            ESP_LOGW(TAG, "Thermometer request failed: %s", esp_err_to_name(request_error));
+            ESP_LOGW(TAG, "Link thermometer request %u/%u failed: %s",
+                     (unsigned)state->consecutive_failures, (unsigned)retry_limit,
+                     esp_err_to_name(request_error));
         }
 
         if (xSemaphoreTake(state->sample_mutex, portMAX_DELAY) != pdTRUE) {
