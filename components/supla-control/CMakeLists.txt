@@ -7,5 +7,5 @@ endif()
 idf_component_register(
     SRCS ${srcs}
     INCLUDE_DIRS "include"
-    REQUIRES basic esp-libsupla supla-sensors driver esp_timer freertos pca9632 esp-tuya-mcu esp-lampsmart-ble
+    REQUIRES basic hvac-source-relay hvac-source-tx hvac-source-rx hvac-source-protocol esp-libsupla supla-sensors driver esp_timer freertos pca9632 esp-tuya-mcu esp-lampsmart-ble
 )

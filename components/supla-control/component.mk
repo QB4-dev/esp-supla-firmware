@@ -13,4 +13,4 @@ COMPONENT_SRCFILES := $(wildcard *.c)
 endif
 
 COMPONENT_ADD_INCLUDEDIRS := include
-COMPONENT_DEPENDS += basic supla-sensors
+COMPONENT_DEPENDS += basic hvac-source-relay hvac-source-tx hvac-source-rx hvac-source-protocol supla-sensors

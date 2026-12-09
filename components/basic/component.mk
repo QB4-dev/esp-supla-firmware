@@ -1,4 +1,4 @@
-# Build generic relay and thermometer APIs from the component root.
+# Build generic source, relay, and thermometer APIs from the component root.
 COMPONENT_SRCDIRS := .
 COMPONENT_ADD_INCLUDEDIRS := include
 
