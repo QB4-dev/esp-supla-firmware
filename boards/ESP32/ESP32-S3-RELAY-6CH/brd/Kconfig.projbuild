@@ -1,6 +1,6 @@
-menu "ESP-SUPLA ESP32-S3 6-channel relay board"
+menu "HVAC support"
 
-config BSP_RELAY_6CH_ENABLE_HVAC
+config BSP_ENABLE_HVAC
     bool "Enable configurable HVAC channels"
     default n
     help

@@ -19,15 +19,15 @@
 static const char *TAG = "REMOTE_HVAC_RELAY";
 
 struct remote_hvac_relay_state {
-    relay_t             *relay;
-    hvac_source_rx_t    receiver;
-    supla_channel_t    *channel;
-    SemaphoreHandle_t   mutex;
-    SemaphoreHandle_t   relay_mutex;
-    bool                enabled;
-    bool                relay_state;
-    bool                relay_value_valid;
-    bool                reported_relay_state;
+    relay_t          *relay;
+    hvac_source_rx_t  receiver;
+    supla_channel_t  *channel;
+    SemaphoreHandle_t mutex;
+    SemaphoreHandle_t relay_mutex;
+    bool              enabled;
+    bool              relay_state;
+    bool              relay_value_valid;
+    bool              reported_relay_state;
 };
 
 static esp_err_t remote_hvac_relay_publish_locked(struct remote_hvac_relay_state *state, bool force)
