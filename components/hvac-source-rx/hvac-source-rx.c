@@ -27,7 +27,8 @@
 static const char *TAG = "HVAC_SOURCE_RX";
 
 struct hvac_source_rx_state {
-    hvac_source_t                    *output;
+    relay_t                          *output;
+    SemaphoreHandle_t                 output_mutex;
     hvac_source_rx_state_changed_cb_t on_state_changed;
     void                             *callback_context;
     uint32_t                          group_id;
@@ -57,7 +58,12 @@ static bool sequence_is_new(const struct hvac_source_rx_state *state, uint32_t s
 
 static esp_err_t set_output_locked(struct hvac_source_rx_state *state, bool enabled)
 {
-    esp_err_t err = hvac_source_set_state(state->output, enabled);
+    if (state->output_mutex &&
+        xSemaphoreTake(state->output_mutex, portMAX_DELAY) != pdTRUE)
+        return ESP_ERR_TIMEOUT;
+    esp_err_t err = relay_set_state(state->output, enabled);
+    if (state->output_mutex && xSemaphoreGive(state->output_mutex) != pdTRUE && err == ESP_OK)
+        err = ESP_FAIL;
     if (err == ESP_OK)
         state->output_enabled = enabled;
     return err;
@@ -176,7 +182,8 @@ esp_err_t hvac_source_rx_init(hvac_source_rx_t *rx, const hvac_source_rx_config_
     if (!rx || !config || config->group_id == 0 || !config->key ||
         config->key_len < HVAC_SOURCE_PROTOCOL_KEY_MIN_LEN ||
         config->key_len > HVAC_SOURCE_PROTOCOL_KEY_MAX_LEN || !config->output ||
-        !config->output->initialized)
+        !config->output->initialized || !config->output->backend ||
+        !config->output->backend->set_state)
         return ESP_ERR_INVALID_ARG;
 
     memset(rx, 0, sizeof(*rx));
@@ -185,6 +192,7 @@ esp_err_t hvac_source_rx_init(hvac_source_rx_t *rx, const hvac_source_rx_config_
         return ESP_ERR_NO_MEM;
     state->socket = -1;
     state->output = config->output;
+    state->output_mutex = config->output_mutex;
     state->on_state_changed = config->on_state_changed;
     state->callback_context = config->callback_context;
     state->group_id = config->group_id;
@@ -224,7 +232,7 @@ esp_err_t hvac_source_rx_init(hvac_source_rx_t *rx, const hvac_source_rx_config_
         return ESP_FAIL;
     }
 
-    esp_err_t err = hvac_source_set_state(state->output, false);
+    esp_err_t err = relay_set_state(state->output, false);
     if (err != ESP_OK) {
         free_state(state);
         return err;

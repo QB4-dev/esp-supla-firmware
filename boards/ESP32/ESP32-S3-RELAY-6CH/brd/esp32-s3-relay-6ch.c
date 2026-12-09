@@ -58,10 +58,8 @@ static setting_t            local_thermometer_settings[] = {
     {},
 };
 
-#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+#ifdef CONFIG_BSP_ENABLE_HVAC
 static supla_channel_t *board_thermostat_channels[CHANNELS_COUNT];
-static supla_channel_t *board_hvac_source_channels[CHANNELS_COUNT];
-static size_t           board_hvac_source_channel_count;
 
 #define THERMOMETERS_COUNT 6
 #define THERMOMETER_SETTINGS_ID "TH"
@@ -209,7 +207,7 @@ static esp_err_t remote_hvac_source_settings_get(uint32_t *group_id, const char 
     return ESP_OK;
 }
 
-#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+#ifdef CONFIG_BSP_ENABLE_HVAC
 static const settings_group_t board_settings_pack[] = {
     { .id = LED_SETTINGS_GR, .label = "Led settings", .settings = led_settings },
     { .id = RTC_SETTINGS_GR, .label = "RTC thermometer", .settings = local_thermometer_settings },
@@ -343,7 +341,7 @@ static esp_err_t add_local_thermometer(supla_dev_t *dev)
     return ESP_OK;
 }
 
-#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+#ifdef CONFIG_BSP_ENABLE_HVAC
 static esp_err_t add_link_thermometers(supla_dev_t *dev)
 {
     static const char *const captions[CHANNELS_COUNT] = {
@@ -439,7 +437,7 @@ esp_err_t board_early_init(void)
             return rc;
         }
     }
-#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+#ifdef CONFIG_BSP_ENABLE_HVAC
     for (int i = 0; i < CHANNELS_COUNT; i++) {
         channel_labels[i][sizeof(channel_labels[i]) - 1] = '\0';
         thermometer_links[i][sizeof(thermometer_links[i]) - 1] = '\0';
@@ -474,7 +472,7 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     supla_dev_set_server_time_sync_callback(dev, supla_server_rtc_sync);
 
     setting_t *led_setting = settings_pack_find(bsp->settings_pack, LED_SETTINGS_GR, "ONLINE");
-#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+#ifdef CONFIG_BSP_ENABLE_HVAC
     supla_channel_t *default_hvac_source_channel = NULL;
 #endif
     int                          source_type = configured_hvac_source_type();
@@ -494,7 +492,7 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     if (err != ESP_OK)
         return err;
 
-#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+#ifdef CONFIG_BSP_ENABLE_HVAC
     err = add_link_thermometers(dev);
     if (err != ESP_OK)
         return err;
@@ -503,7 +501,7 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     switch (source_type) {
     case HVAC_SOURCE_TYPE_OFF:
         break;
-#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+#ifdef CONFIG_BSP_ENABLE_HVAC
     case HVAC_SOURCE_TYPE_CHANNEL_1:
     case HVAC_SOURCE_TYPE_CHANNEL_2:
     case HVAC_SOURCE_TYPE_CHANNEL_3:
@@ -572,7 +570,7 @@ esp_err_t board_supla_init(supla_dev_t *dev)
             break;
         }
         board_hvac_source_is_remote = true;
-#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+#ifdef CONFIG_BSP_ENABLE_HVAC
         default_hvac_source_channel = board_hvac_source_channel;
 #endif
         break;
@@ -588,7 +586,7 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     };
 
     for (int i = 0; i < CHANNELS_COUNT; i++) {
-#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+#ifdef CONFIG_BSP_ENABLE_HVAC
         if (i == board_local_hvac_source_channel_index)
             continue;
 
@@ -623,8 +621,6 @@ esp_err_t board_supla_init(supla_dev_t *dev)
             board_thermostat_channels[i] = thermostat_channel;
             continue;
         }
-        if (channel_uses_heat_output(i))
-            continue;
 #endif
         struct relay_channel_config channel_conf = relay_channel_conf;
         channel_conf.relay = &board_relays[i];
@@ -634,7 +630,7 @@ esp_err_t board_supla_init(supla_dev_t *dev)
             ESP_LOGE(TAG, "Failed to create relay channel %d", i + 1);
             return ESP_ERR_NO_MEM;
         }
-#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+#ifdef CONFIG_BSP_ENABLE_HVAC
         if (supla_channel_set_default_caption(relay_channel, channel_label(i)) !=
             SUPLA_RESULT_TRUE) {
             ESP_LOGE(TAG, "Failed to set relay channel %d label", i + 1);
@@ -650,7 +646,7 @@ esp_err_t board_supla_init(supla_dev_t *dev)
         board_relay_channels[i] = relay_channel;
     }
 
-#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+#ifdef CONFIG_BSP_ENABLE_HVAC
     if (board_hvac_source_channel && !board_hvac_source_is_remote) {
         err = hvac_source_channel_set_enabled(board_hvac_source_channel, true);
         if (err != ESP_OK) {
@@ -684,7 +680,7 @@ esp_err_t board_on_config_mode_init(void)
 
     for (int i = 0; i < CHANNELS_COUNT; i++) {
         esp_err_t rc;
-#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+#ifdef CONFIG_BSP_ENABLE_HVAC
         /* Disable thermostat channel if it exists */
         if (board_thermostat_channels[i]) {
             rc = supla_thermostat_channel_set_enabled(board_thermostat_channels[i], false);
@@ -717,7 +713,7 @@ esp_err_t board_on_config_mode_init(void)
             result = relay_rc;
     }
 
-#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+#ifdef CONFIG_BSP_ENABLE_HVAC
     if (board_hvac_source_channel && !board_hvac_source_is_remote) {
         esp_err_t rc = hvac_source_channel_set_enabled(board_hvac_source_channel, false);
         if (rc != ESP_OK) {
@@ -744,7 +740,7 @@ esp_err_t board_on_config_mode_exit(void)
 {
     esp_err_t result = ESP_OK;
 
-#ifdef CONFIG_BSP_RELAY_6CH_ENABLE_HVAC
+#ifdef CONFIG_BSP_ENABLE_HVAC
     if (board_hvac_source_channel && !board_hvac_source_is_remote) {
         esp_err_t rc = hvac_source_channel_set_enabled(board_hvac_source_channel, true);
         if (rc != ESP_OK) {

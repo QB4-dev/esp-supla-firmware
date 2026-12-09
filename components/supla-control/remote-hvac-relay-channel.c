@@ -7,7 +7,6 @@
 #include "include/remote-hvac-relay-channel.h"
 
 #include <hvac-source-protocol.h>
-#include <hvac-source-relay.h>
 #include <hvac-source-rx.h>
 
 #include <stdlib.h>
@@ -20,14 +19,15 @@
 static const char *TAG = "REMOTE_HVAC_RELAY";
 
 struct remote_hvac_relay_state {
-    hvac_source_relay_t relay_source;
-    hvac_source_rx_t    receiver;
-    supla_channel_t    *channel;
-    SemaphoreHandle_t   mutex;
-    bool                enabled;
-    bool                relay_state;
-    bool                relay_value_valid;
-    bool                reported_relay_state;
+    relay_t          *relay;
+    hvac_source_rx_t  receiver;
+    supla_channel_t  *channel;
+    SemaphoreHandle_t mutex;
+    SemaphoreHandle_t relay_mutex;
+    bool              enabled;
+    bool              relay_state;
+    bool              relay_value_valid;
+    bool              reported_relay_state;
 };
 
 static esp_err_t remote_hvac_relay_publish_locked(struct remote_hvac_relay_state *state, bool force)
@@ -57,7 +57,11 @@ static esp_err_t remote_hvac_relay_set_locked(struct remote_hvac_relay_state *st
 {
     bool changed = enabled != state->relay_state;
     if (changed) {
-        esp_err_t err = hvac_source_set_state(&state->relay_source.source, enabled);
+        if (xSemaphoreTake(state->relay_mutex, portMAX_DELAY) != pdTRUE)
+            return ESP_ERR_TIMEOUT;
+        esp_err_t err = relay_set_state(state->relay, enabled);
+        if (xSemaphoreGive(state->relay_mutex) != pdTRUE && err == ESP_OK)
+            err = ESP_FAIL;
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "ch[%d]: relay update failed: %s",
                      supla_channel_get_assigned_number(state->channel), esp_err_to_name(err));
@@ -97,15 +101,10 @@ static bool remote_hvac_relay_cleanup(struct remote_hvac_relay_state *state)
             return false;
         }
     }
-    if (state->relay_source.source.initialized) {
-        esp_err_t err = hvac_source_relay_deinit(&state->relay_source);
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to release relay source: %s", esp_err_to_name(err));
-            return false;
-        }
-    }
     if (state->mutex)
         vSemaphoreDelete(state->mutex);
+    if (state->relay_mutex)
+        vSemaphoreDelete(state->relay_mutex);
     free(state);
     return true;
 }
@@ -129,14 +128,25 @@ remote_hvac_relay_channel_create(supla_dev_t                                   *
     if (!state)
         return NULL;
     state->mutex = xSemaphoreCreateMutex();
-    if (!state->mutex) {
+    state->relay_mutex = xSemaphoreCreateMutex();
+    if (!state->mutex || !state->relay_mutex) {
+        if (state->mutex)
+            vSemaphoreDelete(state->mutex);
+        if (state->relay_mutex)
+            vSemaphoreDelete(state->relay_mutex);
         free(state);
         return NULL;
     }
 
-    esp_err_t err = hvac_source_relay_init(&state->relay_source, config->relay);
-    if (err == ESP_OK)
-        err = hvac_source_set_state(&state->relay_source.source, false);
+    state->relay = config->relay;
+    esp_err_t err;
+    if (xSemaphoreTake(state->relay_mutex, portMAX_DELAY) != pdTRUE)
+        err = ESP_ERR_TIMEOUT;
+    else {
+        err = relay_set_state(state->relay, false);
+        if (xSemaphoreGive(state->relay_mutex) != pdTRUE && err == ESP_OK)
+            err = ESP_FAIL;
+    }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to initialize relay output: %s", esp_err_to_name(err));
         remote_hvac_relay_cleanup(state);
@@ -165,7 +175,8 @@ remote_hvac_relay_channel_create(supla_dev_t                                   *
         .key_len = key_len,
         .port = config->port,
         .no_frame_timeout_ms = config->fail_off_timeout_seconds * 1000,
-        .output = &state->relay_source.source,
+        .output = state->relay,
+        .output_mutex = state->relay_mutex,
         .on_state_changed = remote_hvac_relay_state_changed,
         .callback_context = state,
     };
@@ -236,13 +247,11 @@ esp_err_t remote_hvac_relay_channel_delete(supla_channel_t *channel)
         if (err != ESP_OK)
             return err;
     }
-    err = hvac_source_relay_deinit(&state->relay_source);
-    if (err != ESP_OK)
-        return err;
-
     supla_channel_set_data(channel, NULL);
     if (state->mutex)
         vSemaphoreDelete(state->mutex);
+    if (state->relay_mutex)
+        vSemaphoreDelete(state->relay_mutex);
     free(state);
     return ESP_OK;
 }

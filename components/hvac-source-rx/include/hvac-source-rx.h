@@ -12,7 +12,9 @@
 #include <stdint.h>
 
 #include <esp_err.h>
-#include <hvac-source.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <relay.h>
 
 /**
  * @brief Report a successfully applied remote state or fail-off transition.
@@ -29,7 +31,9 @@ typedef struct {
     size_t                            key_len;
     uint16_t                          port;                /* Zero selects port 45830. */
     uint32_t                          no_frame_timeout_ms; /* Zero selects 10000 ms. */
-    hvac_source_t                    *output;              /* Borrowed, initialized source. */
+    relay_t *output; /* Borrowed, initialized relay. */
+    /* Optional lock shared with relay users; borrowed for the receiver lifetime. */
+    SemaphoreHandle_t                 output_mutex;
     hvac_source_rx_state_changed_cb_t on_state_changed;
     void                             *callback_context;
 } hvac_source_rx_config_t;
