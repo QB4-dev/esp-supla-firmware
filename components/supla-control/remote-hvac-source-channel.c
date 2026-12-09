@@ -95,7 +95,7 @@ static esp_err_t remote_hvac_source_publish_locked(struct remote_hvac_source_sta
 static esp_err_t remote_hvac_source_send_locked(struct remote_hvac_source_state *state,
                                                 bool                             enabled)
 {
-    return hvac_source_set_state(&state->tx.source, enabled);
+    return hvac_source_tx_set_enabled(&state->tx, enabled);
 }
 
 static esp_err_t remote_hvac_source_refresh_locked(struct remote_hvac_source_state *state)

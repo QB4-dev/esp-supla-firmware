@@ -7,11 +7,11 @@
 #ifndef HVAC_SOURCE_TX_H_
 #define HVAC_SOURCE_TX_H_
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
 #include <esp_err.h>
-#include <hvac-source.h>
 
 typedef struct {
     uint32_t       group_id;
@@ -22,17 +22,21 @@ typedef struct {
 } hvac_source_tx_config_t;
 
 typedef struct {
-    hvac_source_t source;
-    void         *private_state;
+    void *private_state;
 } hvac_source_tx_t;
 
 /**
  * @brief Initialize an authenticated UDP broadcast HVAC source.
  *
- * The key is copied during initialization. Use hvac_source_set_state()
- * through tx->source to control transmission.
+ * The key is copied during initialization. Use hvac_source_tx_set_enabled()
+ * to control transmission.
  */
 esp_err_t hvac_source_tx_init(hvac_source_tx_t *tx, const hvac_source_tx_config_t *config);
+
+/**
+ * @brief Start or stop transmitting the source state.
+ */
+esp_err_t hvac_source_tx_set_enabled(hvac_source_tx_t *tx, bool enabled);
 
 /**
  * @brief Send OFF, stop heartbeats, and release the transmitter.

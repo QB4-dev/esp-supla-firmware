@@ -77,9 +77,9 @@ static void heartbeat_callback(void *arg)
     xSemaphoreGive(state->mutex);
 }
 
-static esp_err_t tx_set_state(void *context, bool enabled)
+esp_err_t hvac_source_tx_set_enabled(hvac_source_tx_t *tx, bool enabled)
 {
-    struct hvac_source_tx_state *state = context;
+    struct hvac_source_tx_state *state = tx ? tx->private_state : NULL;
     if (!state)
         return ESP_ERR_INVALID_ARG;
     if (xSemaphoreTake(state->mutex, portMAX_DELAY) != pdTRUE)
@@ -118,10 +118,6 @@ static esp_err_t tx_set_state(void *context, bool enabled)
     xSemaphoreGive(state->mutex);
     return err;
 }
-
-static const hvac_source_backend_t tx_backend = {
-    .set_state = tx_set_state,
-};
 
 esp_err_t hvac_source_tx_init(hvac_source_tx_t *tx, const hvac_source_tx_config_t *config)
 {
@@ -184,15 +180,6 @@ esp_err_t hvac_source_tx_init(hvac_source_tx_t *tx, const hvac_source_tx_config_
         return err;
     }
 
-    err = hvac_source_init(&tx->source, &tx_backend, state);
-    if (err != ESP_OK) {
-        esp_timer_delete(state->timer);
-        close(state->socket);
-        vSemaphoreDelete(state->mutex);
-        memset(state->key, 0, sizeof(state->key));
-        free(state);
-        return err;
-    }
     tx->private_state = state;
     return ESP_OK;
 }
@@ -203,7 +190,7 @@ esp_err_t hvac_source_tx_deinit(hvac_source_tx_t *tx)
         return ESP_ERR_INVALID_ARG;
 
     struct hvac_source_tx_state *state = tx->private_state;
-    esp_err_t off_err = tx->source.initialized ? hvac_source_set_state(&tx->source, false) : ESP_OK;
+    esp_err_t off_err = hvac_source_tx_set_enabled(tx, false);
     esp_err_t err = esp_timer_delete(state->timer);
     if (err != ESP_OK)
         return err;
