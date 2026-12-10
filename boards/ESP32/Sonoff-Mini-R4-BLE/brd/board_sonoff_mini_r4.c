@@ -6,6 +6,7 @@
 #include <board.h>
 #include <button.h>
 #include <status-led.h>
+#include <led.h>
 #include <generic-input.h>
 #include <lampsmart-ble-channel.h>
 #ifdef CONFIG_BSP_SONOFF_MINI_R4
@@ -55,6 +56,7 @@ static bsp_t brd_sonoff_mini_r4 = { .id = "SONOFF-MINI-R4-BLE",
 bsp_t *const bsp = &brd_sonoff_mini_r4;
 
 static supla_status_led_t *status_led;
+static led_t              status_indicator_led;
 static supla_channel_t    *sw_channel;
 static supla_channel_t    *ble_channel;
 
@@ -141,6 +143,10 @@ esp_err_t board_early_init(void)
 esp_err_t board_supla_init(supla_dev_t *dev)
 {
     setting_t *led_setting = settings_pack_find(bsp->settings_pack, LED_SETTINGS_GR, "ONLINE");
+    const struct led_config gpio_led_conf = { .gpio = GPIO_NUM_19, .inv_logic = false };
+    esp_err_t err = led_init(&status_indicator_led, &gpio_led_conf);
+    if (err != ESP_OK)
+        return err;
 
     setting_t *proto_set = settings_pack_find(bsp->settings_pack, BLE_SETTINGS_GR, "PROTO");
     setting_t *group_set = settings_pack_find(bsp->settings_pack, BLE_SETTINGS_GR, "GROUP_ID");
@@ -151,10 +157,17 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     button_init(&config_btn_conf);
 
     struct status_led_config led_conf = {
-        .gpio = GPIO_NUM_19,
+        .led = status_indicator_led,
         .online_set = led_setting ? led_setting->boolean.val : false //
     };
     status_led = supla_status_led_init(dev, &led_conf);
+    if (!status_led) {
+        err = led_delete(status_indicator_led);
+        if (err != ESP_OK)
+            ESP_LOGE(TAG, "Failed to clean up status LED: %s", esp_err_to_name(err));
+        status_indicator_led = NULL;
+        return ESP_FAIL;
+    }
 
     struct lamp_ble_channel_config ble_channel_conf = {
         .lamp_config = { .variant = proto_set ? proto_set->oneof.val : LAMPSMART_VARIANT_3,

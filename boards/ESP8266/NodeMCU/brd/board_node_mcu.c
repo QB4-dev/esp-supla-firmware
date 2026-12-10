@@ -12,6 +12,7 @@
 #include <board.h>
 #include <button.h>
 #include <status-led.h>
+#include <led.h>
 #include <binary-sensor.h>
 #include <rs-channel.h>
 #include <relay-gpio.h>
@@ -44,6 +45,7 @@ bsp_t *const bsp = &brd_nodemcu;
 
 static supla_dev_t        *supla_dev;
 static supla_status_led_t *status_led;
+static led_t               status_indicator_led;
 static supla_channel_t    *rs_channel;
 static relay_t             rs_open_relay;
 static relay_t             rs_close_relay;
@@ -97,8 +99,13 @@ esp_err_t board_early_init(void)
 
 esp_err_t board_supla_init(supla_dev_t *dev)
 {
+    const struct led_config gpio_led_conf = { .gpio = GPIO_NUM_2, .inv_logic = false };
+    esp_err_t err = led_init(&status_indicator_led, &gpio_led_conf);
+    if (err != ESP_OK)
+        return err;
+
     struct status_led_config led_conf = {
-        .gpio = GPIO_NUM_2,
+        .led = status_indicator_led,
         .online_set = true //
     };
 
@@ -110,6 +117,13 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     };
 
     status_led = supla_status_led_init(dev, &led_conf);
+    if (!status_led) {
+        err = led_delete(status_indicator_led);
+        if (err != ESP_OK)
+            ESP_LOGE(TAG, "Failed to clean up status LED: %s", esp_err_to_name(err));
+        status_indicator_led = NULL;
+        return ESP_FAIL;
+    }
     rs_channel = supla_rs_channel_create(&rs_channel_conf);
     if (!rs_channel)
         return ESP_FAIL;

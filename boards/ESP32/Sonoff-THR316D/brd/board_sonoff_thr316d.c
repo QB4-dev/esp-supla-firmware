@@ -6,6 +6,7 @@
 #include <board.h>
 #include <button.h>
 #include <status-led.h>
+#include <led.h>
 #include <generic-input.h>
 #include <relay-channel.h>
 #include <relay-gpio.h>
@@ -39,9 +40,13 @@ static supla_channel_t    *sw_channel;
 static supla_channel_t    *dry_relay_channel;
 static supla_channel_t    *main_relay_channel;
 
-const gpio_num_t auto_led = GPIO_NUM_13;
-const gpio_num_t wifi_led = GPIO_NUM_15;
-const gpio_num_t switch_led = GPIO_NUM_16;
+static const struct led_config auto_led_config = { .gpio = GPIO_NUM_13 };
+static const struct led_config wifi_led_config = { .gpio = GPIO_NUM_15 };
+static const struct led_config switch_led_config = { .gpio = GPIO_NUM_16 };
+
+static led_t auto_led;
+static led_t switch_led;
+static led_t wifi_led;
 
 const gpio_num_t sensor_power_gpio = GPIO_NUM_27;
 const gpio_num_t sensor_input_gpio = GPIO_NUM_25;
@@ -94,33 +99,28 @@ static void switch_cb(gpio_num_t pin_num, input_event_t event, void *arg)
 
 esp_err_t board_early_init(void)
 {
-    const gpio_config_t auto_led_gpio_conf = {
-        .pin_bit_mask = (1ULL << auto_led),
-        .mode = GPIO_MODE_OUTPUT,
-        .intr_type = GPIO_INTR_DISABLE //
-    };
-    gpio_config(&auto_led_gpio_conf);
-
-    const gpio_config_t power_led_gpio_conf = {
-        .pin_bit_mask = (1ULL << switch_led),
-        .mode = GPIO_MODE_OUTPUT,
-        .intr_type = GPIO_INTR_DISABLE //
-    };
-    gpio_config(&power_led_gpio_conf);
-
-    gpio_set_level(auto_led, 0);
-    gpio_set_level(switch_led, 0);
-
     settings_nvs_read(bsp->settings_pack);
+
+    led_init(&auto_led, &auto_led_config);
+    led_init(&switch_led, &switch_led_config);
+
+    LED_OFF(auto_led);
+    LED_OFF(switch_led);
 
     relay_gpio_init(&dry_relay, &dry_relay_conf);
     relay_gpio_init(&main_relay, &main_relay_conf);
+
     return ESP_OK;
 }
 
 esp_err_t board_supla_init(supla_dev_t *dev)
 {
     setting_t *led_setting = settings_pack_find(bsp->settings_pack, LED_SETTINGS_GR, "ONLINE");
+    esp_err_t  err = led_init(&wifi_led, &wifi_led_config);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to initialize Wi-Fi LED: %s", esp_err_to_name(err));
+        return err;
+    }
 
     struct generic_input_config sw_conf = {
         .gpio = GPIO_NUM_0,
@@ -136,10 +136,17 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     sw_channel = supla_generic_input_create(&sw_conf);
 
     struct status_led_config led_conf = {
-        .gpio = wifi_led,
+        .led = wifi_led,
         .online_set = led_setting ? led_setting->boolean.val : false //
     };
     status_led = supla_status_led_init(dev, &led_conf);
+    if (!status_led) {
+        err = led_delete(wifi_led);
+        if (err != ESP_OK)
+            ESP_LOGE(TAG, "Failed to clean up Wi-Fi LED: %s", esp_err_to_name(err));
+        wifi_led = NULL;
+        return ESP_FAIL;
+    }
 
     struct relay_channel_config dry_relay_channel_conf = {
         .relay = &dry_relay,

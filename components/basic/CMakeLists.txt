@@ -1,3 +1,3 @@
-idf_component_register(SRCS "relay.c" "thermometer.c" "hvac-controller.c"
+idf_component_register(SRCS "relay.c" "thermometer.c" "hvac-controller.c" "led.c"
                     INCLUDE_DIRS include
-                    REQUIRES esp_timer)
+                    REQUIRES driver esp_timer)
