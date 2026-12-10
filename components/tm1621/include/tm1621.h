@@ -65,7 +65,7 @@ esp_err_t tm1621_init(tm1621_t *dev, const struct tm1621_config *config);
  * @brief Show text in a row.
  *
  * Text is right-aligned in 4 cells. Supported glyphs are digits, space, '-',
- * '_', and A b C c d E F H h L n o P r t U u. A single '.' is allowed only
+ * '_', and A b C c d E F H h L n o P r S t U u. A single '.' is allowed only
  * before the last glyph, as in "23.5".
  *
  * @param dev Initialized handle.

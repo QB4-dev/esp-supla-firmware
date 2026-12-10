@@ -82,6 +82,8 @@ static int glyph_segments(char c)
     case '3': return SEG_A | SEG_B | SEG_C | SEG_D | SEG_G;
     case '4': return SEG_B | SEG_C | SEG_F | SEG_G;
     case '5': return SEG_A | SEG_C | SEG_D | SEG_F | SEG_G;
+    case 'S':
+    case 's': return SEG_A | SEG_C | SEG_D | SEG_F | SEG_G;
     case '6': return SEG_A | SEG_C | SEG_D | SEG_E | SEG_F | SEG_G;
     case '7': return SEG_A | SEG_B | SEG_C;
     case '8': return SEG_A | SEG_B | SEG_C | SEG_D | SEG_E | SEG_F | SEG_G;
