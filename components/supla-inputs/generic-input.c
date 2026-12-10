@@ -108,7 +108,7 @@ static void input_poll(void *arg)
         data->init_time = 0;
     }
     if (data->idle_time > BUF_RESET_TIME_US && data->buf[0] != 0) {
-        supla_log(LOG_INFO, "click buf[%d | %d | %d | %d | %d]", data->buf[0], data->buf[1],
+        supla_log(LOG_DEBUG, "click buf[%d | %d | %d | %d | %d]", data->buf[0], data->buf[1],
                   data->buf[2], data->buf[3], data->buf[4]);
 
         valid_clicks = 0;
