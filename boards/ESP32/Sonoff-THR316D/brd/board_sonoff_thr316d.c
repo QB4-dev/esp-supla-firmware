@@ -40,9 +40,9 @@ static supla_channel_t    *sw_channel;
 static supla_channel_t    *dry_relay_channel;
 static supla_channel_t    *main_relay_channel;
 
-static const struct led_config auto_led_config = { .gpio = GPIO_NUM_13 };
+static const struct led_config auto_led_config = { .gpio = GPIO_NUM_13, .inv_logic = true };
 static const struct led_config wifi_led_config = { .gpio = GPIO_NUM_15 };
-static const struct led_config switch_led_config = { .gpio = GPIO_NUM_16 };
+static const struct led_config switch_led_config = { .gpio = GPIO_NUM_16, .inv_logic = true };
 
 static led_t auto_led;
 static led_t switch_led;
