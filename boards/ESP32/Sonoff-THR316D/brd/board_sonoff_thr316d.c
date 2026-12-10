@@ -1,0 +1,174 @@
+#include <sdkconfig.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include "freertos/event_groups.h"
+
+#include <board.h>
+#include <button.h>
+#include <status-led.h>
+#include <generic-input.h>
+#include <relay-channel.h>
+#include <relay-gpio.h>
+
+#define LED_SETTINGS_GR "LED"
+
+static const char *TAG = "BSP";
+static const char *led_state_labels[] = { [0] = "ON", [1] = "OFF", NULL };
+
+static setting_t led_settings[] = {
+    { .id = "ONLINE",
+      .label = "ONLINE STATE",
+      .type = SETTING_TYPE_ONEOF,
+      .oneof = { 0, 0, led_state_labels } },
+    {} //last element
+};
+
+static const settings_group_t board_settings_pack[] = {
+    { .id = LED_SETTINGS_GR, .label = "Led settings", .settings = led_settings },
+    {} //last element
+};
+
+static bsp_t brd_sonoff_thr316d = { .id = "SONOFF-THR316D",
+                                    .ver = "1.0",
+                                    .settings_pack = board_settings_pack };
+
+bsp_t *const bsp = &brd_sonoff_thr316d;
+
+static supla_status_led_t *status_led;
+static supla_channel_t    *sw_channel;
+static supla_channel_t    *dry_relay_channel;
+static supla_channel_t    *main_relay_channel;
+
+const gpio_num_t auto_led = GPIO_NUM_13;
+const gpio_num_t wifi_led = GPIO_NUM_15;
+const gpio_num_t switch_led = GPIO_NUM_16;
+
+const gpio_num_t sensor_power_gpio = GPIO_NUM_27;
+const gpio_num_t sensor_input_gpio = GPIO_NUM_25;
+
+relay_gpio_config_t dry_relay_conf = {
+    .gpio_num = GPIO_NUM_4,
+    .active_high = true,
+};
+static relay_t dry_relay;
+
+relay_gpio_config_t main_relay_conf = {
+    .gpio_num = GPIO_NUM_21,
+    .active_high = true,
+};
+static relay_t main_relay;
+
+static void switch_cb(gpio_num_t pin_num, input_event_t event, void *arg)
+{
+    TRelayChannel_Value relay_value = {};
+    EventBits_t         bits = device_get_event_bits();
+
+    const char *events[] = {
+        [INPUT_EVENT_INIT] = "INPUT_EVENT_INIT",      [INPUT_EVENT_CLICK1] = "INPUT_EVENT_CLICKx1",
+        [INPUT_EVENT_CLICK2] = "INPUT_EVENT_CLICKx2", [INPUT_EVENT_CLICK3] = "INPUT_EVENT_CLICKx3",
+        [INPUT_EVENT_CLICK4] = "INPUT_EVENT_CLICKx4", [INPUT_EVENT_CLICK5] = "INPUT_EVENT_CLICKx5",
+        [INPUT_EVENT_HOLD] = "INPUT_EVENT_HOLD",      [INPUT_EVENT_DONE] = "INPUT_EVENT_DONE"
+    };
+
+    ESP_LOGI(TAG, "input event GPIO %d: %s", pin_num, events[event]);
+    switch (event) {
+    case INPUT_EVENT_CLICK1:
+        if (!main_relay_channel || !dry_relay_channel)
+            break;
+
+        relay_value.hi = !supla_relay_channel_get_state(main_relay_channel);
+        supla_relay_channel_set_local(main_relay_channel, &relay_value);
+        supla_relay_channel_set_local(dry_relay_channel, &relay_value);
+        break;
+    case INPUT_EVENT_HOLD:
+        ESP_LOGI(TAG, "btn pressed long");
+        if (!(bits & DEVICE_CONFIG_EVENT_BIT))
+            device_init_config();
+        else
+            device_exit_config();
+        break;
+    default:
+        break;
+    }
+}
+
+esp_err_t board_early_init(void)
+{
+    const gpio_config_t auto_led_gpio_conf = {
+        .pin_bit_mask = (1ULL << auto_led),
+        .mode = GPIO_MODE_OUTPUT,
+        .intr_type = GPIO_INTR_DISABLE //
+    };
+    gpio_config(&auto_led_gpio_conf);
+
+    const gpio_config_t power_led_gpio_conf = {
+        .pin_bit_mask = (1ULL << switch_led),
+        .mode = GPIO_MODE_OUTPUT,
+        .intr_type = GPIO_INTR_DISABLE //
+    };
+    gpio_config(&power_led_gpio_conf);
+
+    gpio_set_level(auto_led, 0);
+    gpio_set_level(switch_led, 0);
+
+    settings_nvs_read(bsp->settings_pack);
+
+    relay_gpio_init(&dry_relay, &dry_relay_conf);
+    relay_gpio_init(&main_relay, &main_relay_conf);
+    return ESP_OK;
+}
+
+esp_err_t board_supla_init(supla_dev_t *dev)
+{
+    setting_t *led_setting = settings_pack_find(bsp->settings_pack, LED_SETTINGS_GR, "ONLINE");
+
+    struct generic_input_config sw_conf = {
+        .gpio = GPIO_NUM_0,
+        .active_level = ACTIVE_LOW,
+        .pull_mode = PULL_UP,
+        .action_trigger_caps = SUPLA_ACTION_CAP_SHORT_PRESS_x1 | SUPLA_ACTION_CAP_SHORT_PRESS_x2 |
+                               SUPLA_ACTION_CAP_SHORT_PRESS_x3 | SUPLA_ACTION_CAP_SHORT_PRESS_x4 |
+                               SUPLA_ACTION_CAP_SHORT_PRESS_x5,
+        .related_channel = &main_relay_channel,
+        .on_event_cb = switch_cb,
+        .arg = main_relay_channel //
+    };
+    sw_channel = supla_generic_input_create(&sw_conf);
+
+    struct status_led_config led_conf = {
+        .gpio = wifi_led,
+        .online_set = led_setting ? led_setting->boolean.val : false //
+    };
+    status_led = supla_status_led_init(dev, &led_conf);
+
+    struct relay_channel_config dry_relay_channel_conf = {
+        .relay = &dry_relay,
+        .default_function = SUPLA_CHANNELFNC_POWERSWITCH,
+        .supported_functions = RELAY_CH_SUPPORTED_FUNC_BITS
+    };
+    dry_relay_channel = supla_relay_channel_create(&dry_relay_channel_conf);
+    supla_channel_set_default_caption(dry_relay_channel, "DRY");
+
+    struct relay_channel_config relay_channel_conf = {
+        .relay = &main_relay,
+        .default_function = SUPLA_CHANNELFNC_POWERSWITCH,
+        .supported_functions = RELAY_CH_SUPPORTED_FUNC_BITS
+    };
+    main_relay_channel = supla_relay_channel_create(&relay_channel_conf);
+    supla_channel_set_default_caption(main_relay_channel, "MAIN");
+
+    supla_dev_add_channel(dev, dry_relay_channel);
+    supla_dev_add_channel(dev, main_relay_channel);
+    supla_dev_add_channel(dev, sw_channel);
+    return ESP_OK;
+}
+
+esp_err_t board_on_config_mode_init(void)
+{
+    return ESP_OK;
+}
+
+esp_err_t board_on_config_mode_exit(void)
+{
+    return ESP_OK;
+}
