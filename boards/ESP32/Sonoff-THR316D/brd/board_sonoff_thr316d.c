@@ -155,10 +155,10 @@ static tm1621_t display;
 
 static const struct led_config auto_led_config = { .gpio = GPIO_NUM_13, .inv_logic = true };
 static const struct led_config wifi_led_config = { .gpio = GPIO_NUM_15 };
-static const struct led_config switch_led_config = { .gpio = GPIO_NUM_16, .inv_logic = true };
+static const struct led_config power_led_config = { .gpio = GPIO_NUM_16, .inv_logic = true };
 
 static led_t auto_led;
-static led_t switch_led;
+static led_t power_led;
 static led_t wifi_led;
 
 relay_gpio_config_t dry_relay_conf = {
@@ -225,7 +225,7 @@ static void dry_relay_led_set(bool is_on)
     if (dry_led_on == is_on)
         return;
 
-    esp_err_t err = is_on ? led_set(switch_led, 500, 500) : LED_OFF(switch_led);
+    esp_err_t err = is_on ? led_set(power_led, 500, 500) : LED_OFF(power_led);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to update dry relay LED: %s", esp_err_to_name(err));
         return;
@@ -420,6 +420,10 @@ esp_err_t board_early_init(void)
     settings_nvs_read(bsp->settings_pack);
     remote_hvac_shared_secret[sizeof(remote_hvac_shared_secret) - 1] = '\0';
 
+    led_init(&auto_led, &auto_led_config);
+    led_init(&wifi_led, &wifi_led_config);
+    led_init(&power_led, &power_led_config);
+
     setting_t *sensor_setting = settings_pack_find(bsp->settings_pack, SENSOR_SETTINGS_GR, "TYPE");
     bool       sensor_enabled = sensor_setting && sensor_setting->oneof.val == SENSOR_TYPE_DHT22;
     const gpio_config_t sensor_power_config = {
@@ -442,26 +446,6 @@ esp_err_t board_early_init(void)
     if (sensor_enabled)
         vTaskDelay(pdMS_TO_TICKS(2000));
 
-    err = led_init(&auto_led, &auto_led_config);
-    if (err != ESP_OK)
-        return err;
-
-    err = led_init(&switch_led, &switch_led_config);
-    if (err != ESP_OK) {
-        esp_err_t cleanup_err = led_delete(auto_led);
-        if (cleanup_err != ESP_OK)
-            ESP_LOGE(TAG, "Failed to clean up auto LED: %s", esp_err_to_name(cleanup_err));
-        auto_led = NULL;
-        return err;
-    }
-
-    err = LED_OFF(auto_led);
-    if (err != ESP_OK)
-        return err;
-    err = LED_OFF(switch_led);
-    if (err != ESP_OK)
-        return err;
-
     err = tm1621_init(&display, &display_config);
     if (err == ESP_OK) {
         display_lock = xSemaphoreCreateMutex();
@@ -476,15 +460,8 @@ esp_err_t board_early_init(void)
         ESP_LOGE(TAG, "Failed to initialize display: %s", esp_err_to_name(err));
     }
 
-    err = relay_gpio_init(&dry_relay, &dry_relay_conf);
-    if (err != ESP_OK)
-        return err;
-    err = relay_gpio_init(&main_relay, &main_relay_conf);
-    if (err != ESP_OK) {
-        relay_deinit(&dry_relay);
-        return err;
-    }
-
+    relay_gpio_init(&dry_relay, &dry_relay_conf);
+    relay_gpio_init(&main_relay, &main_relay_conf);
     return ESP_OK;
 }
 
@@ -531,11 +508,9 @@ static esp_err_t add_sensor_channel(supla_dev_t *dev)
 esp_err_t board_supla_init(supla_dev_t *dev)
 {
     setting_t *led_setting = settings_pack_find(bsp->settings_pack, LED_SETTINGS_GR, "ONLINE");
-    esp_err_t  err = led_init(&wifi_led, &wifi_led_config);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to initialize Wi-Fi LED: %s", esp_err_to_name(err));
-        return err;
-    }
+
+    setting_t *dry_mode_setting;
+    setting_t *main_mode_setting;
 
     struct status_led_config led_conf = {
         .led = wifi_led,
@@ -550,15 +525,19 @@ esp_err_t board_supla_init(supla_dev_t *dev)
         return ESP_FAIL;
     }
 
-    setting_t *dry_mode_setting =
-        settings_pack_find(bsp->settings_pack, DRY_RELAY_SETTINGS_GR, "MODE");
-    setting_t *main_mode_setting =
-        settings_pack_find(bsp->settings_pack, MAIN_RELAY_SETTINGS_GR, "MODE");
+    dry_mode_setting = settings_pack_find(bsp->settings_pack, DRY_RELAY_SETTINGS_GR, "MODE");
+    main_mode_setting = settings_pack_find(bsp->settings_pack, MAIN_RELAY_SETTINGS_GR, "MODE");
+
     dry_relay_mode = dry_mode_setting ? dry_mode_setting->oneof.val : DRY_RELAY_MODE_RELAY;
     main_relay_mode = main_mode_setting ? main_mode_setting->oneof.val : MAIN_RELAY_MODE_RELAY;
-    if (dry_relay_mode < DRY_RELAY_MODE_RELAY || dry_relay_mode > DRY_RELAY_MODE_LOCAL_HVAC ||
-        main_relay_mode < MAIN_RELAY_MODE_RELAY || main_relay_mode > MAIN_RELAY_MODE_THERMOSTAT) {
-        ESP_LOGE(TAG, "Invalid relay mode configuration");
+
+    if (dry_relay_mode < DRY_RELAY_MODE_RELAY || dry_relay_mode > DRY_RELAY_MODE_LOCAL_HVAC) {
+        ESP_LOGE(TAG, "Invalid dry relay mode configuration");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if (main_relay_mode < MAIN_RELAY_MODE_RELAY || main_relay_mode > MAIN_RELAY_MODE_THERMOSTAT) {
+        ESP_LOGE(TAG, "Invalid main relay mode configuration");
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -566,7 +545,8 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     if (err != ESP_OK)
         return err;
 
-    if (dry_relay_mode == DRY_RELAY_MODE_RELAY) {
+    switch (dry_relay_mode) {
+    case DRY_RELAY_MODE_RELAY: {
         const struct relay_channel_config dry_channel_config = {
             .relay = &dry_relay,
             .default_function = SUPLA_CHANNELFNC_POWERSWITCH,
@@ -585,7 +565,9 @@ esp_err_t board_supla_init(supla_dev_t *dev)
             dry_relay_channel = NULL;
             return ESP_FAIL;
         }
-    } else if (dry_relay_mode == DRY_RELAY_MODE_LOCAL_HVAC) {
+        break;
+    }
+    case DRY_RELAY_MODE_LOCAL_HVAC: {
         if (main_relay_mode != MAIN_RELAY_MODE_THERMOSTAT) {
             ESP_LOGE(TAG,
                      "Local HVAC-source relay requires the main relay to be in thermostat mode");
@@ -605,7 +587,9 @@ esp_err_t board_supla_init(supla_dev_t *dev)
             return ESP_FAIL;
         }
         supla_channel_set_default_caption(local_hvac_source_channel, "HEAT");
-    } else if (dry_relay_mode == DRY_RELAY_MODE_REMOTE_HVAC) {
+        break;
+    }
+    case DRY_RELAY_MODE_REMOTE_HVAC: {
         struct remote_hvac_relay_channel_config remote_config;
         err = get_remote_hvac_relay_config(&remote_config);
         if (err != ESP_OK)
@@ -617,9 +601,15 @@ esp_err_t board_supla_init(supla_dev_t *dev)
             return ESP_FAIL;
         }
         supla_channel_set_default_caption(remote_hvac_relay_channel, "DRY");
+        break;
+    }
+    default:
+        ESP_LOGE(TAG, "Unsupported dry relay mode: %d", dry_relay_mode);
+        return ESP_ERR_INVALID_ARG;
     }
 
-    if (main_relay_mode == MAIN_RELAY_MODE_THERMOSTAT) {
+    switch (main_relay_mode) {
+    case MAIN_RELAY_MODE_THERMOSTAT: {
         const struct thermostat_channel_config thermostat_config = {
             .thermometer_channel = sensor_channel,
             .relay = &main_relay,
@@ -640,7 +630,9 @@ esp_err_t board_supla_init(supla_dev_t *dev)
             main_thermostat_channel = NULL;
             return ESP_FAIL;
         }
-    } else {
+        break;
+    }
+    case MAIN_RELAY_MODE_RELAY: {
         const struct relay_channel_config main_channel_config = {
             .relay = &main_relay,
             .default_function = SUPLA_CHANNELFNC_POWERSWITCH,
@@ -658,13 +650,18 @@ esp_err_t board_supla_init(supla_dev_t *dev)
             main_relay_channel = NULL;
             return ESP_FAIL;
         }
+        break;
+    }
+    default:
+        ESP_LOGE(TAG, "Unsupported main relay mode: %d", main_relay_mode);
+        return ESP_ERR_INVALID_ARG;
     }
 
     if (local_hvac_source_channel) {
-        err = hvac_source_channel_set_enabled(local_hvac_source_channel, true);
+        err = hvac_source_channel_set_active(local_hvac_source_channel, true);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "Failed to enable local HVAC source: %s", esp_err_to_name(err));
-            hvac_source_channel_set_enabled(local_hvac_source_channel, false);
+            hvac_source_channel_set_active(local_hvac_source_channel, false);
             return err;
         }
     }
@@ -716,7 +713,7 @@ esp_err_t board_on_config_mode_init(void)
     if (remote_hvac_relay_channel)
         err = remote_hvac_relay_channel_set_enabled(remote_hvac_relay_channel, false);
     if (local_hvac_source_channel) {
-        esp_err_t source_err = hvac_source_channel_set_enabled(local_hvac_source_channel, false);
+        esp_err_t source_err = hvac_source_channel_set_active(local_hvac_source_channel, false);
         if (err == ESP_OK)
             err = source_err;
     }
@@ -731,7 +728,7 @@ esp_err_t board_on_config_mode_exit(void)
     if (remote_hvac_relay_channel)
         err = remote_hvac_relay_channel_set_enabled(remote_hvac_relay_channel, true);
     if (err == ESP_OK && local_hvac_source_channel)
-        err = hvac_source_channel_set_enabled(local_hvac_source_channel, true);
+        err = hvac_source_channel_set_active(local_hvac_source_channel, true);
     if (err != ESP_OK)
         return err;
 
