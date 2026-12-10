@@ -63,6 +63,12 @@ relay_gpio_config_t main_relay_conf = {
 };
 static relay_t main_relay;
 
+static void main_relay_state_changed(void *context, bool is_on)
+{
+    led_t     led = context;
+    esp_err_t err = is_on ? LED_ON(led) : LED_OFF(led);
+}
+
 static void switch_cb(gpio_num_t pin_num, input_event_t event, void *arg)
 {
     TRelayChannel_Value relay_value = {};
@@ -101,11 +107,25 @@ esp_err_t board_early_init(void)
 {
     settings_nvs_read(bsp->settings_pack);
 
-    led_init(&auto_led, &auto_led_config);
-    led_init(&switch_led, &switch_led_config);
+    esp_err_t err = led_init(&auto_led, &auto_led_config);
+    if (err != ESP_OK)
+        return err;
 
-    LED_OFF(auto_led);
-    LED_OFF(switch_led);
+    err = led_init(&switch_led, &switch_led_config);
+    if (err != ESP_OK) {
+        esp_err_t cleanup_err = led_delete(auto_led);
+        if (cleanup_err != ESP_OK)
+            ESP_LOGE(TAG, "Failed to clean up auto LED: %s", esp_err_to_name(cleanup_err));
+        auto_led = NULL;
+        return err;
+    }
+
+    err = LED_OFF(auto_led);
+    if (err != ESP_OK)
+        return err;
+    err = LED_OFF(switch_led);
+    if (err != ESP_OK)
+        return err;
 
     relay_gpio_init(&dry_relay, &dry_relay_conf);
     relay_gpio_init(&main_relay, &main_relay_conf);
@@ -159,9 +179,18 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     struct relay_channel_config relay_channel_conf = {
         .relay = &main_relay,
         .default_function = SUPLA_CHANNELFNC_POWERSWITCH,
-        .supported_functions = RELAY_CH_SUPPORTED_FUNC_BITS
+        .supported_functions = RELAY_CH_SUPPORTED_FUNC_BITS,
+        .on_state_changed = main_relay_state_changed,
+        .callback_context = switch_led,
     };
     main_relay_channel = supla_relay_channel_create(&relay_channel_conf);
+    if (!main_relay_channel)
+        return ESP_FAIL;
+
+    int main_relay_state = supla_relay_channel_get_state(main_relay_channel);
+    if (main_relay_state < 0)
+        return ESP_FAIL;
+    main_relay_state_changed(switch_led, main_relay_state != 0);
     supla_channel_set_default_caption(main_relay_channel, "MAIN");
 
     supla_dev_add_channel(dev, dry_relay_channel);
