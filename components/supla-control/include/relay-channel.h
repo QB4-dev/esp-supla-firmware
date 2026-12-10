@@ -21,10 +21,15 @@
 /**
  * @brief Configuration for a Supla relay channel.
  */
+/** Called synchronously after each successfully applied relay value. */
+typedef void (*relay_state_changed_cb_t)(void *context, bool is_on);
+
 struct relay_channel_config {
-    relay_t *relay; /**< Initialized relay instance; the caller retains ownership. */
-    unsigned int supported_functions; /**< Allowed SUPLA_BIT_FUNC_* function flags. */
-    int default_function; /**< Default SUPLA_CHANNELFNC_* active function. */
+    relay_t     *relay; /**< Initialized relay instance; the caller retains ownership. */
+    unsigned int supported_functions;          /**< Allowed SUPLA_BIT_FUNC_* function flags. */
+    int          default_function;             /**< Default SUPLA_CHANNELFNC_* active function. */
+    relay_state_changed_cb_t on_state_changed; /**< Optional callback after a state change. */
+    void                    *callback_context; /**< Context passed to on_state_changed. */
 };
 
 /**

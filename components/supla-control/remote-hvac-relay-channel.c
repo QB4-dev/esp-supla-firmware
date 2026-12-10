@@ -22,6 +22,8 @@ struct remote_hvac_relay_state {
     relay_t          *relay;
     hvac_source_rx_t  receiver;
     supla_channel_t  *channel;
+    remote_hvac_relay_state_changed_cb_t on_state_changed;
+    void              *callback_context;
     SemaphoreHandle_t mutex;
     SemaphoreHandle_t relay_mutex;
     bool              enabled;
@@ -68,6 +70,8 @@ static esp_err_t remote_hvac_relay_set_locked(struct remote_hvac_relay_state *st
             return err;
         }
         state->relay_state = enabled;
+        if (state->on_state_changed)
+            state->on_state_changed(state->callback_context, enabled);
         ESP_LOGI(TAG, "ch[%d]: relay %s", supla_channel_get_assigned_number(state->channel),
                  enabled ? "ON" : "OFF");
     }
@@ -139,6 +143,8 @@ remote_hvac_relay_channel_create(supla_dev_t                                   *
     }
 
     state->relay = config->relay;
+    state->on_state_changed = config->on_state_changed;
+    state->callback_context = config->callback_context;
     esp_err_t err;
     if (xSemaphoreTake(state->relay_mutex, portMAX_DELAY) != pdTRUE)
         err = ESP_ERR_TIMEOUT;
