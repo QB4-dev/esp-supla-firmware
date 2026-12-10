@@ -10,6 +10,7 @@
 #include <generic-input.h>
 #include <relay-channel.h>
 #include <relay-gpio.h>
+#include <tm1621.h>
 
 #define LED_SETTINGS_GR "LED"
 
@@ -40,6 +41,14 @@ static supla_channel_t    *sw_channel;
 static supla_channel_t    *dry_relay_channel;
 static supla_channel_t    *main_relay_channel;
 
+static const struct tm1621_config display_config = {
+    .data_gpio = GPIO_NUM_5,
+    .cs_gpio = GPIO_NUM_17,
+    .wr_gpio = GPIO_NUM_18,
+    .rd_gpio = GPIO_NUM_23,
+};
+static tm1621_t display;
+
 static const struct led_config auto_led_config = { .gpio = GPIO_NUM_13, .inv_logic = true };
 static const struct led_config wifi_led_config = { .gpio = GPIO_NUM_15 };
 static const struct led_config switch_led_config = { .gpio = GPIO_NUM_16, .inv_logic = true };
@@ -65,8 +74,8 @@ static relay_t main_relay;
 
 static void main_relay_state_changed(void *context, bool is_on)
 {
-    led_t     led = context;
-    esp_err_t err = is_on ? LED_ON(led) : LED_OFF(led);
+    led_t led = context;
+    is_on ? LED_ON(led) : LED_OFF(led);
 }
 
 static void switch_cb(gpio_num_t pin_num, input_event_t event, void *arg)
@@ -126,6 +135,14 @@ esp_err_t board_early_init(void)
     err = LED_OFF(switch_led);
     if (err != ESP_OK)
         return err;
+
+    err = tm1621_init(&display, &display_config);
+    if (err == ESP_OK) {
+        tm1621_set_text(display, TM1621_ROW_TOP, "----");
+        tm1621_set_text(display, TM1621_ROW_BOTTOM, "----");
+    } else {
+        ESP_LOGE(TAG, "Failed to initialize display: %s", esp_err_to_name(err));
+    }
 
     relay_gpio_init(&dry_relay, &dry_relay_conf);
     relay_gpio_init(&main_relay, &main_relay_conf);
