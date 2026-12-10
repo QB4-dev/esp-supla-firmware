@@ -16,8 +16,11 @@
 /**
  * @brief Configuration for a SUPLA HVAC thermostat with heating or cooling.
  *
- * @note Add the main thermometer channel to the same SUPLA device before this
- * channel so its channel number can be used in the HVAC configuration.
+ * @note The initial main thermometer channel is optional. When it is NULL,
+ * the thermostat channel can still be registered, but its output remains off
+ * until a valid HVAC configuration assigns a thermometer on the same device.
+ * When provided, add the thermometer channel before this channel so its
+ * channel number can be used in the HVAC configuration.
  * The main thermometer may be changed by cloud configuration to another
  * registered thermometer channel on the same device.
  * Add the auxiliary thermometer before this channel as well, when configured.
@@ -35,7 +38,7 @@
  * device clock before enabling a schedule in the SUPLA app.
  */
 struct thermostat_channel_config {
-    supla_channel_t *thermometer_channel;     /**< Main generic SUPLA thermometer channel. */
+    supla_channel_t *thermometer_channel; /**< Optional initial main thermometer channel. */
     supla_channel_t *aux_thermometer_channel; /**< Optional generic auxiliary thermometer channel. */
     relay_t       *relay;                /**< Heating or cooling relay, borrowed by the channel. */
     unsigned char aux_thermometer_type; /**< SUPLA AuxThermometerType; required with the channel. */
