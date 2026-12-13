@@ -344,10 +344,6 @@ static esp_err_t add_local_thermometer(supla_dev_t *dev)
 #ifdef CONFIG_BSP_ENABLE_HVAC
 static esp_err_t add_link_thermometers(supla_dev_t *dev)
 {
-    static const char *const captions[CHANNELS_COUNT] = {
-        "Link 1", "Link 2", "Link 3", "Link 4", "Link 5", "Link 6",
-    };
-
     for (int i = 0; i < CHANNELS_COUNT; i++) {
         setting_t *link_setting = thermometer_setting(i, "LINK");
         if (!link_setting || !link_setting->text.val || !link_setting->text.val[0])
@@ -368,7 +364,7 @@ static esp_err_t add_link_thermometers(supla_dev_t *dev)
 
         const struct thermometer_channel_config channel_config = {
             .thermometer = &link_thermometers[i].thermometer,
-            .default_caption = captions[i],
+            .default_caption = channel_label(i),
             .poll_interval_ms = 10000,
         };
         supla_channel_t *channel = supla_thermometer_channel_create(&channel_config);
