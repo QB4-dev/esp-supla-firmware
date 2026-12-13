@@ -9,12 +9,17 @@
 #include <libsupla/device.h>
 #include <relay.h>
 
+/** Called synchronously after a successfully applied remote relay state change. */
+typedef void (*remote_hvac_relay_state_changed_cb_t)(void *context, bool is_on);
+
 struct remote_hvac_relay_channel_config {
     relay_t    *relay;         /**< Initialized relay controlled by authenticated UDP requests. */
     uint32_t    group_id;      /**< Must match the sender's group ID. */
     const char *shared_secret; /**< 16-64 byte HMAC key, copied during creation. */
     uint16_t    port;          /**< UDP listener port; 0 selects the default. */
     uint32_t fail_off_timeout_seconds; /**< No valid frame before this timeout turns relay off. */
+    remote_hvac_relay_state_changed_cb_t on_state_changed; /**< Optional successful state-change callback. */
+    void *callback_context; /**< Context passed to on_state_changed. */
 };
 
 /**

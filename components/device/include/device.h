@@ -34,6 +34,16 @@ typedef enum {
 } device_event_id_t;
 
 esp_err_t   device_init(esp_event_handler_t ev_hdl, void *args);
+/**
+ * @brief Get the device ID generated during device_init().
+ *
+ * The ID contains the final two bytes of the base MAC address as four
+ * uppercase hexadecimal characters. The returned string is owned by the
+ * device component and remains valid for the lifetime of the program.
+ *
+ * @return Read-only device ID string.
+ */
+const char *device_get_id(void);
 EventBits_t device_get_event_bits(void);
 
 esp_err_t device_init_config(void);

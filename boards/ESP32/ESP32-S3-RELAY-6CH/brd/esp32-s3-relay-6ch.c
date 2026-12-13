@@ -344,10 +344,6 @@ static esp_err_t add_local_thermometer(supla_dev_t *dev)
 #ifdef CONFIG_BSP_ENABLE_HVAC
 static esp_err_t add_link_thermometers(supla_dev_t *dev)
 {
-    static const char *const captions[CHANNELS_COUNT] = {
-        "Link 1", "Link 2", "Link 3", "Link 4", "Link 5", "Link 6",
-    };
-
     for (int i = 0; i < CHANNELS_COUNT; i++) {
         setting_t *link_setting = thermometer_setting(i, "LINK");
         if (!link_setting || !link_setting->text.val || !link_setting->text.val[0])
@@ -368,7 +364,7 @@ static esp_err_t add_link_thermometers(supla_dev_t *dev)
 
         const struct thermometer_channel_config channel_config = {
             .thermometer = &link_thermometers[i].thermometer,
-            .default_caption = captions[i],
+            .default_caption = channel_label(i),
             .poll_interval_ms = 10000,
         };
         supla_channel_t *channel = supla_thermometer_channel_create(&channel_config);
@@ -648,11 +644,11 @@ esp_err_t board_supla_init(supla_dev_t *dev)
 
 #ifdef CONFIG_BSP_ENABLE_HVAC
     if (board_hvac_source_channel && !board_hvac_source_is_remote) {
-        err = hvac_source_channel_set_enabled(board_hvac_source_channel, true);
+        err = hvac_source_channel_set_active(board_hvac_source_channel, true);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "Failed to enable HVAC source channel: %s", esp_err_to_name(err));
             esp_err_t disable_err =
-                hvac_source_channel_set_enabled(board_hvac_source_channel, false);
+                hvac_source_channel_set_active(board_hvac_source_channel, false);
             if (disable_err != ESP_OK)
                 ESP_LOGE(TAG, "Failed to disable HVAC source channel: %s",
                          esp_err_to_name(disable_err));
@@ -715,7 +711,7 @@ esp_err_t board_on_config_mode_init(void)
 
 #ifdef CONFIG_BSP_ENABLE_HVAC
     if (board_hvac_source_channel && !board_hvac_source_is_remote) {
-        esp_err_t rc = hvac_source_channel_set_enabled(board_hvac_source_channel, false);
+        esp_err_t rc = hvac_source_channel_set_active(board_hvac_source_channel, false);
         if (rc != ESP_OK) {
             ESP_LOGE(TAG, "Failed to disable HVAC source channel: %s", esp_err_to_name(rc));
             if (result == ESP_OK)
@@ -742,7 +738,7 @@ esp_err_t board_on_config_mode_exit(void)
 
 #ifdef CONFIG_BSP_ENABLE_HVAC
     if (board_hvac_source_channel && !board_hvac_source_is_remote) {
-        esp_err_t rc = hvac_source_channel_set_enabled(board_hvac_source_channel, true);
+        esp_err_t rc = hvac_source_channel_set_active(board_hvac_source_channel, true);
         if (rc != ESP_OK) {
             ESP_LOGE(TAG, "Failed to enable HVAC source channel: %s", esp_err_to_name(rc));
             if (result == ESP_OK)

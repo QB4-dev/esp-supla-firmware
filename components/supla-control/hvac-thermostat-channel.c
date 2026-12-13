@@ -473,6 +473,8 @@ static bool thermostat_nvs_state_is_valid(const struct thermostat_nvs_state *sta
 static int thermostat_read_temperature_c(void *context, float *temperature_c)
 {
     struct thermostat_channel_data *data = context;
+    if (!data->thermometer_channel)
+        return ESP_ERR_INVALID_STATE;
     return supla_thermometer_channel_get_local(data->thermometer_channel, temperature_c, NULL);
 }
 
@@ -541,8 +543,10 @@ static int update_channel_value(supla_channel_t *channel, struct thermostat_chan
     bool aux_sensor_required;
     int  rc;
 
-    sensor_rc = supla_thermometer_channel_get_local(data->thermometer_channel,
-                                                    &measured_temperature_c, NULL);
+    sensor_rc = data->thermometer_channel ?
+                    supla_thermometer_channel_get_local(data->thermometer_channel,
+                                                        &measured_temperature_c, NULL) :
+                    ESP_ERR_INVALID_STATE;
     main_sensor_error = sensor_rc != ESP_OK || !isfinite(measured_temperature_c);
     data->main_sensor_error = main_sensor_error;
     data->sensor_error = main_sensor_error;
@@ -777,15 +781,20 @@ static int thermostat_channel_init(supla_channel_t *channel)
     }
     data->heat_or_cold_source_channel = heat_or_cold_source_channel;
 
-    ESP_LOGI(TAG, "ch[%d]: main thermometer ch[%d]",
-             supla_channel_get_assigned_number(channel),
-             supla_channel_get_assigned_number(data->thermometer_channel));
+    if (data->thermometer_channel) {
+        ESP_LOGI(TAG, "ch[%d]: main thermometer ch[%d]",
+                 supla_channel_get_assigned_number(channel),
+                 supla_channel_get_assigned_number(data->thermometer_channel));
+    } else {
+        ESP_LOGW(TAG, "ch[%d]: no main thermometer configured; thermostat output will remain off",
+                 supla_channel_get_assigned_number(channel));
+    }
 
     if (xSemaphoreTake(data->mutex, portMAX_DELAY) != pdTRUE)
         return ESP_FAIL;
     rc = update_channel_value(channel, data);
     xSemaphoreGive(data->mutex);
-    if (rc != ESP_OK && rc != ESP_ERR_INVALID_ARG)
+    if (rc != ESP_OK && rc != ESP_ERR_INVALID_ARG && data->thermometer_channel)
         ESP_LOGW(TAG, "ch[%d]: initial thermostat update failed: %s",
                  supla_channel_get_assigned_number(channel), esp_err_to_name(rc));
 
@@ -909,11 +918,17 @@ static int thermostat_config_set(supla_channel_t *channel, TSDS_SetChannelConfig
     struct thermostat_channel_data *data = supla_channel_get_data(channel);
     supla_channel_config_t          thermometer_config;
     int channel_number = supla_channel_get_assigned_number(channel);
-    int thermometer_number = supla_channel_get_assigned_number(data->thermometer_channel);
     int aux_thermometer_number = channel_number;
     TChannelConfig_HVAC hvac_config = {};
     esp_err_t           store_rc;
 
+    if (!data->thermometer_channel) {
+        ESP_LOGE(TAG, "ch[%d]: cannot provide HVAC configuration without a main thermometer",
+                 supla_channel_get_assigned_number(channel));
+        return SUPLA_RESULTCODE_CHANNEL_CONFLICT;
+    }
+
+    int thermometer_number = supla_channel_get_assigned_number(data->thermometer_channel);
     if (channel_number < 0 || channel_number > UINT8_MAX || thermometer_number < 0 ||
         thermometer_number > UINT8_MAX ||
         supla_channel_get_config(data->thermometer_channel, &thermometer_config) !=
@@ -1346,12 +1361,13 @@ supla_channel_t *supla_thermostat_channel_create(const struct thermostat_channel
         controller_options.supported_modes = HVAC_CONTROLLER_MODE_CAPABILITY_HEAT_COOL;
 
     if (!is_initialized_relay(config->relay) ||
-        !is_thermometer_channel(config->thermometer_channel) ||
+        (config->thermometer_channel && !is_thermometer_channel(config->thermometer_channel)) ||
         (config->heat_or_cold_source_channel &&
          (!supla_hvac_source_is_valid(config->heat_or_cold_source_channel) ||
-          !supla_channel_get_assigned_device(config->heat_or_cold_source_channel) ||
-          supla_channel_get_assigned_device(config->heat_or_cold_source_channel) !=
-              supla_channel_get_assigned_device(config->thermometer_channel))) ||
+          (config->thermometer_channel &&
+           (!supla_channel_get_assigned_device(config->heat_or_cold_source_channel) ||
+            supla_channel_get_assigned_device(config->heat_or_cold_source_channel) !=
+                supla_channel_get_assigned_device(config->thermometer_channel))))) ||
         !isfinite(controller_options.min_setpoint_c) ||
         !isfinite(controller_options.max_setpoint_c) ||
         controller_options.min_setpoint_c < HVAC_CONTROLLER_MIN_SETPOINT_C ||

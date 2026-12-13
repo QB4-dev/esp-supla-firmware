@@ -24,10 +24,12 @@ struct relay_nvs_state {
 };
 
 struct relay_channel_data {
-    relay_t               *relay;
-    esp_timer_handle_t     timer;
-    uint32_t               mseconds_left;
-    struct relay_nvs_state nvs_state;
+    relay_t                 *relay;
+    relay_state_changed_cb_t on_state_changed;
+    void                    *callback_context;
+    esp_timer_handle_t       timer;
+    uint32_t                 mseconds_left;
+    struct relay_nvs_state   nvs_state;
 };
 
 static int supla_relay_channel_init(supla_channel_t *ch)
@@ -110,6 +112,9 @@ static int supla_relay_channel_set(supla_channel_t *ch, TSD_SuplaChannelNewValue
     if (rc != ESP_OK)
         return rc;
 
+    if (data->on_state_changed)
+        data->on_state_changed(data->callback_context, relay_val->hi != 0);
+
     esp_timer_stop(data->timer);
     data->mseconds_left = relay_val->hi ? (new_value->DurationMS) : 0;
     if (data->mseconds_left) {
@@ -145,15 +150,15 @@ static void countdown_timer_event(void *ch)
 
 supla_channel_t *supla_relay_channel_create(const struct relay_channel_config *config)
 {
-    supla_channel_config_t supla_channel_config;
+    supla_channel_config_t  supla_channel_config;
     esp_timer_create_args_t timer_args = {
         .name = "relay-off",
         .dispatch_method = ESP_TIMER_TASK,
         .callback = countdown_timer_event,
     };
     struct relay_channel_data *data;
-    supla_channel_t          *ch;
-    esp_err_t                 rc;
+    supla_channel_t           *ch;
+    esp_err_t                  rc;
 
     if (!config)
         return NULL;
@@ -187,7 +192,6 @@ supla_channel_t *supla_relay_channel_create(const struct relay_channel_config *c
         .type = SUPLA_CHANNELTYPE_RELAY,
         .supported_functions = config->supported_functions,
         .default_function = config->default_function,
-        .default_caption = "RELAY",
         .flags = SUPLA_CHANNEL_FLAG_CHANNELSTATE | SUPLA_CHANNEL_FLAG_COUNTDOWN_TIMER_SUPPORTED,
         .on_channel_init = supla_relay_channel_init,
         .on_set_value = supla_relay_channel_set,
@@ -205,6 +209,9 @@ supla_channel_t *supla_relay_channel_create(const struct relay_channel_config *c
     }
 
     supla_channel_set_data(ch, data);
+    data->on_state_changed = config->on_state_changed;
+    data->callback_context = config->callback_context;
+
     bool relay_state;
     rc = relay_get_state(config->relay, &relay_state);
     if (rc != ESP_OK) {
