@@ -48,12 +48,6 @@ DECLARE_EMBED_HANDLER(index_html_gz, "/index.html", "text/html");
 DECLARE_EMBED_HANDLER(supla_css_gz, "/supla.css", "text/css");
 DECLARE_EMBED_HANDLER(script_js_gz, "/script.js", "text/javascript");
 
-static const httpd_uri_t route_get_root = {
-    .uri = "/",
-    .method = HTTP_GET,
-    .handler = get_index_html_gz //default
-};
-
 static httpd_uri_t wifi_get_handler = {
     .uri = "/wifi",
     .method = HTTP_GET,
@@ -98,25 +92,17 @@ static httpd_uri_t settings_post_handler = {
     .handler = settings_httpd_handler //
 };
 
-//static httpd_uri_t basic_get_handler = {
-//    .uri = "/",
-//    .method = HTTP_GET,
-//    .handler = supla_dev_basic_httpd_handler //
-//};
-//
-//static httpd_uri_t basic_post_handler = {
-//    .uri = "/",
-//    .method = HTTP_POST,
-//    .handler = supla_dev_basic_httpd_handler //
-//};
-
 static esp_err_t init(supla_dev_t **dev, const settings_group_t *settings_pack)
 {
+    httpd_uri_t root = { .uri = "/", .method = HTTP_GET, .handler = setup_handler, .user_ctx = *dev };
+    ESP_ERROR_CHECK(httpd_register_uri_handler(server, &root));
+    root.method = HTTP_POST;
+    ESP_ERROR_CHECK(httpd_register_uri_handler(server, &root));
+
     // Static file handlers
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &route_get_index_html_gz));
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &route_get_script_js_gz));
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &route_get_supla_css_gz));
-    ESP_ERROR_CHECK(httpd_register_uri_handler(server, &route_get_root));
 
     // Additional handlers
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &wifi_get_handler));
@@ -126,13 +112,6 @@ static esp_err_t init(supla_dev_t **dev, const settings_group_t *settings_pack)
     supla_post_handler.user_ctx = dev;
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &supla_get_handler));
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &supla_post_handler));
-
-    //    basic_get_handler.user_ctx = dev;
-    //    basic_post_handler.user_ctx = dev;
-
-    //ESP_ERROR_CHECK(httpd_register_uri_handler(server, &route_get_config_html));
-    //    ESP_ERROR_CHECK(httpd_register_uri_handler(server, &basic_get_handler));
-    //    ESP_ERROR_CHECK(httpd_register_uri_handler(server, &basic_post_handler));
 
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &info_handler));
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &fota_handler));

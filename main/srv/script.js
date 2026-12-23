@@ -1,12 +1,12 @@
-function tab(e, id) {
-  let btn = document.getElementById("menu-btn");
-  let tab = document.getElementsByClassName("tab");
-  for (var i = 0; i < tab.length; i++)
-    tab[i].style.display = "none";
+document.addEventListener("click", event => {
+	if (event.target.closest("nav a"))
+		document.getElementById("menu").checked = false;
+});
 
-  document.getElementById(id).style.display = "block";
-  e.currentTarget.className += " active";
-  btn.checked = false;
+function tab() {
+	const hash = ["#board", "#firmware"].includes(location.hash) ? location.hash : "#status";
+	document.querySelectorAll(".tab").forEach(panel => panel.hidden = "#" + panel.id !== hash);
+	document.querySelectorAll("nav a").forEach(link => link.classList.toggle("active", link.hash === hash));
 }
 
 function reset(e) {
@@ -24,8 +24,13 @@ function escapeHtml(value) {
 
 function suplaStats(){
 	fetch(esp_url+"/supla")
-	.then(r => r.json())
+	.then(r => {
+		if (!r.ok) throw new Error(`Device status: HTTP ${r.status}`);
+		return r.json();
+	})
 	.then(js => {
+		if (!js.data?.name) throw new Error("Missing board name");
+		document.getElementById("board-name").textContent = js.data.name;
 		const div = document.getElementById('device');
 
 		function secToTime(e){
@@ -43,10 +48,12 @@ function suplaStats(){
 		uptime: ${secToTime(js.data.uptime)}<br>
 		connection uptime: ${secToTime(js.data.connection_uptime)}
 		</small>`;
-		document.getElementById("default").innerHTML = js.data.name;
 		div.innerHTML = stats;
-		return setTimeout(suplaStats, 2000);
-	});
+	})
+	.catch(error => {
+		document.getElementById("device").textContent = error.message;
+	})
+	.finally(() => setTimeout(suplaStats, 2000));
 }
 
 function netStats(){
@@ -61,7 +68,7 @@ function netStats(){
 				Status: ${sta.status}<br>`;
 		if(sta.connection)
 			stats += `
-				Network: ${sta.connection.ssid}<br>
+				Network: ${escapeHtml(sta.connection.ssid)}<br>
 				authmode: ${sta.connection.authmode}<br>
 				RSSI: ${sta.connection.rssi} dB<br>`;
 
@@ -76,77 +83,15 @@ function netStats(){
 	});
 }
 
-function getWiFiConfigForm(){
-	fetch(esp_url+"/wifi?action=get_config")
-	.then(r => r.json())
-	.then(js => {
-		const div = document.getElementById('wifi');
-
-		let html = `
-		<form id="wifi-form" method="post">
-			SSID<br>
-			<input type="text" name="ssid" value="${js.data.sta.ssid}" style="max-width:300px"><br>
-			Password<br>
-			<input type="password" name="passwd" style="max-width:300px"><br>
-			<input type="submit" value="submit">
-		</form>`;
-
-		div.innerHTML = html;
-		const form = document.getElementById('wifi-form');
-		form.onsubmit = function(e){
-			e.preventDefault();
-			let data = decodeURIComponent(new URLSearchParams(new FormData(this)));
-
-			fetch(esp_url+"/wifi?action=connect",
-			{
-				method: "POST",
-				body: data
-			})
-			.then(r => r.json())
-			.then(js => { alert("WiFi config changed"); });
-		};
-	})
-}
-
-function getSuplaConfigForm(){
-	fetch(esp_url+"/supla?action=get_config")
-	.then(r => r.json())
-	.then(js => {
-		const div = document.getElementById('supla');
-
-		let html = `
-		<form id="supla-form" method="post">
-			Email<br>
-			<input type="text" name="email" value="${js.data.email}" style="max-width:300px"><br>
-			Server<br>
-			<input type="text" name="server" value="${js.data.server}" style="max-width:300px"><br>
-            ${js.data.hasOwnProperty('ssl')?`<input type="checkbox" name="ssl" ${js.data.ssl?"checked":""}>SSL<br>`:""}
-            <input type="submit" value="submit">
-		</form>`;
-
-		div.innerHTML = html;
-		const form = document.getElementById('supla-form');
-		form.onsubmit = function(e){
-			e.preventDefault();
-			let data = decodeURIComponent(new URLSearchParams(new FormData(this)));
-
-			fetch(esp_url+"/supla?action=set_config",
-			{
-				method: "POST",
-				body: data
-			})
-			.then(r => r.json())
-			.then(js => { alert("SUPLA config changed"); });
-		};
-
-	})
-}
-
 function getSettingsForm(){
 	fetch(esp_url+"/settings")
-	.then(r => r.json())
+	.then(r => r.status === 404 ? null : r.json())
 	.then(js => {
 		const div = document.getElementById('brd');
+		if (!js) {
+			div.textContent = "No board settings";
+			return;
+		}
 
 		let html = `<form id="brd-form" method="post">`;
 		js.data.groups.forEach((gr, i) => {
