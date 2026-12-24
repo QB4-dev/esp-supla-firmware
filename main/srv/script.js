@@ -4,9 +4,15 @@ document.addEventListener("click", event => {
 });
 
 function tab() {
-	const hash = ["#board", "#firmware"].includes(location.hash) ? location.hash : "#status";
-	document.querySelectorAll(".tab").forEach(panel => panel.hidden = "#" + panel.id !== hash);
-	document.querySelectorAll("nav a").forEach(link => link.classList.toggle("active", link.hash === hash));
+	if (location.pathname !== "/" && location.hash !== "#board" && location.hash !== "#firmware") {
+		location.replace("/");
+		return;
+	}
+	const panelId = location.hash === "#firmware" ? "firmware" : "board";
+	document.querySelectorAll(".tab").forEach(panel => {
+		panel.hidden = panel.id !== panelId;
+	});
+	return true;
 }
 
 function reset(e) {
@@ -22,7 +28,7 @@ function escapeHtml(value) {
 	});
 }
 
-function suplaStats(){
+function getBoardName(){
 	fetch(esp_url+"/supla")
 	.then(r => {
 		if (!r.ok) throw new Error(`Device status: HTTP ${r.status}`);
@@ -31,55 +37,10 @@ function suplaStats(){
 	.then(js => {
 		if (!js.data?.name) throw new Error("Missing board name");
 		document.getElementById("board-name").textContent = js.data.name;
-		const div = document.getElementById('device');
-
-		function secToTime(e){
-			const h = Math.floor(e / 3600).toString().padStart(2,'0'),
-			m = Math.floor(e % 3600 / 60).toString().padStart(2,'0'),
-			s = Math.floor(e % 60).toString().padStart(2,'0');
-			return h + ':' + m + ':' + s;
-		}
-
-		let stats = `<small>
-		Device: ${js.data.name}<br>
-		software: ${js.data.software_ver}<br>
-		state: ${js.data.state}<br>
-		GUID: ${js.data.guid}<br>
-		uptime: ${secToTime(js.data.uptime)}<br>
-		connection uptime: ${secToTime(js.data.connection_uptime)}
-		</small>`;
-		div.innerHTML = stats;
 	})
 	.catch(error => {
-		document.getElementById("device").textContent = error.message;
-	})
-	.finally(() => setTimeout(suplaStats, 2000));
-}
-
-function netStats(){
-	fetch(esp_url+"/wifi")
-	.then(r => r.json())
-	.then(js => {
-		const div = document.getElementById('net');
-		let sta = js.data.sta;
-
-		let stats = `
-			<small>
-				Status: ${sta.status}<br>`;
-		if(sta.connection)
-			stats += `
-				Network: ${escapeHtml(sta.connection.ssid)}<br>
-				authmode: ${sta.connection.authmode}<br>
-				RSSI: ${sta.connection.rssi} dB<br>`;
-
-		stats +=`
-			IP addr: ${sta.ip_info.ip}<br>
-			netmask: ${sta.ip_info.netmask}<br>
-			gateway: ${sta.ip_info.gw}
-		</small>`;
-
-		div.innerHTML = stats;
-		return setTimeout(netStats, 2000);
+		console.error(error);
+		document.getElementById("board-name").textContent = "SUPLA";
 	});
 }
 

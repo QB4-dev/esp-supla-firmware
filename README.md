@@ -20,12 +20,7 @@
 In configuration mode, use the SUPLA Android app's add-device wizard or
 connect to the device's `SUPLA-…` Wi-Fi network and open `http://192.168.4.1/`.
 Use **Save & restart** to apply the Wi-Fi and SUPLA settings. A blank password
-keeps the saved key only when the SSID is unchanged. Use **Board** for
+keeps the saved key only when the SSID is unchanged. Use **Config** for
 board-specific options or **Firmware** for OTA updates. Select the device
-name in the navbar to view connection status. On mobile, tap the menu icon
+name in the navbar to return to Setup. On mobile, tap the menu icon
 beside the name to expand or collapse the navigation links.
-
-Keep `GET /` and `POST /` uncompressed. The wizard reads the status block
-immediately after the `h1` and the `sid`, `wpw`, `svr`, `eml` inputs without
-running JavaScript. It checks `#msg` for `Data saved` before posting again
-with `rbt=1`.

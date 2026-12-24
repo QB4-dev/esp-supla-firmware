@@ -8,25 +8,21 @@
 	<script src="script.js"></script>
 </head>
 <body>
-	<nav>
-		<a id="board-name" href="#status" title="Device status">Loading...</a>
-		<input type="checkbox" id="menu" aria-label="Menu">
-		<label for="menu"></label>
-		<a href="/">Setup</a>
-		<a href="#board">Board</a>
-		<a href="#firmware">Firmware</a>
+	<nav class="navbar">
+		<a class="logo" id="board-name" href="/" title="Setup">Loading...</a>
+		<input class="menu-btn" type="checkbox" id="menu" aria-label="Menu">
+		<label class="menu-icon" for="menu"><span class="navicon"></span></label>
+		<ul class="menu">
+			<li><a href="#board">Config</a></li>
+			<li><a href="#firmware">Firmware</a></li>
+		</ul>
 	</nav>
 	<main>
-	<div id="status" class="tab">
-		<div id="device">Loading ...</div><br>
-		<div id="net">Loading ...</div>
-	</div>
-
-	<div id="board" class="tab">
+	<div id="board" class="tab" hidden>
 			<div id="brd">Loading ...</div>
 	</div>
 
-	<div id="firmware" class="tab">
+	<div id="firmware" class="tab" hidden>
 		<div id="app">Loading ...</div><br>
 		<div class="row">
 			<form id="fotaForm" class="file-form" method="post" action="/update" enctype="multipart/form-data">
@@ -41,13 +37,13 @@
 //const esp_url="http://192.168.4.1";
 const esp_url="";
 
-suplaStats();
-netStats();
-getSettingsForm();
-appInfo();
-document.getElementById("fotaForm").addEventListener("submit", uploadFile);
-window.addEventListener("hashchange", tab);
-tab();
+if (tab()) {
+	getBoardName();
+	getSettingsForm();
+	appInfo();
+	document.getElementById("fotaForm").addEventListener("submit", uploadFile);
+	window.addEventListener("hashchange", tab);
+}
 </script>
 
 </body>

@@ -1,29 +1,36 @@
-body { margin: 0; font: 300 16px/1.6 Roboto, "Helvetica Neue", Helvetica, Arial, sans-serif; letter-spacing: .01em; color: #606c76; overflow-wrap: anywhere }
-nav { display: flex; flex-wrap: wrap; align-items: center; background: white; box-shadow: 1px 1px 4px #0001 }
-nav a { padding: 1.25rem 1.875rem; color: #008d42; text-decoration: none; border-right: 1px solid #f4f4f4 }
-#menu, nav label { display: none }
-nav > :first-child { margin-right: auto; padding: .625rem 1.25rem; font-size: 1.5rem; border: 0 }
-nav a:hover { background: #f4f4f4 }
-nav .active { box-shadow: inset 0 -2px #00d151 }
-main { max-width: 32rem; padding: 1.5rem 1.25rem }
-h1, h6 { margin: 0 0 .5rem; font-size: 1.5rem; font-weight: 300 }
-#msg { color: #008d42 }
-form { margin: 1.5rem 0 }
-label { display: block }
-input, select, button { box-sizing: border-box; max-width: 100%; font: inherit; color: inherit; margin: .25rem 0 1rem; padding: .35rem .625rem; border: 1px solid #dce1e4; border-radius: .25rem }
-label input { display: block; width: 100% }
+* { box-sizing: border-box }
+body { color: #606c76; font: 300 16px/1.6 Roboto, "Helvetica Neue", Helvetica, Arial, sans-serif; letter-spacing: .01em; overflow-wrap: anywhere }
+nav { display: flex; flex-wrap: wrap; box-shadow: 1px 1px 4px #0002 }
+a { display: block; color: #00d151; text-decoration: none }
+a:hover { background: #f4f4f4; color: #606c76 }
+.logo { padding: 10px 20px; font-size: 1.5em }
+.menu { display: flex; margin: 0; padding: 0; list-style: none }
+.menu a { padding: 20px 30px; border-right: 1px solid #f4f4f4 }
+.menu-btn, .menu-icon { display: none }
+main { padding: 10px; max-width: 32.5rem }
+.tab, main > form { animation: fade 1s }
+@keyframes fade { from { opacity: 0 } }
+h6 { font: inherit; margin: 0 0 20px }
+label { display: block; font-weight: bold }
+.label-inline { display: inline-block; width: 150px }
+input, select, button { max-width: 100%; margin-bottom: 15px; border-radius: 4px }
+input:not([type=checkbox],[type=file],[type=submit]), select {
+    width: 100%; height: 38px; padding: 6px 10px; border: 1px solid #d1d1d1; background: white
+}
 input:focus, select:focus { outline-color: #00d151 }
-button, input[type=submit] { background: #00d151; color: #003719; border: 0; font-size: .7rem; font-weight: 600; text-transform: uppercase; letter-spacing: .06rem; padding: .625rem 1.25rem; cursor: pointer }
-button:hover, input[type=submit]:hover { background: #606c76; color: white }
-.label-inline { display: inline-block; width: 9rem }
-@media (max-width: 48rem) {
-    nav > :first-child { flex: 1; min-width: 0 }
-    nav a { padding: 1rem 1.25rem }
-    #menu { display: block; position: absolute; opacity: 0; width: 1px; height: 1px }
-    nav label { display: grid; place-items: center; width: 3.5rem; height: 3.5rem; cursor: pointer; font-size: 1.5rem }
-    #menu:focus-visible + label { outline: 2px solid #008d42; outline-offset: -3px }
-    nav label::before { content: "\2630" }
-    #menu:checked + label::before { content: "\00d7" }
-    #menu ~ a { flex-basis: 100%; border-top: 1px solid #f4f4f4 }
-    #menu:not(:checked) ~ a { display: none }
+button, input[type=submit] { background: #00d151; border: 0; color: white; cursor: pointer; font: bold 11px/38px Arial; letter-spacing: 1px; padding: 0 30px; text-transform: uppercase }
+button:hover, input[type=submit]:hover { background: #606c76 }
+@media (max-width: 48em) {
+    .logo { flex: 1; min-width: 0 }
+    .menu-btn { display: block; position: absolute; opacity: 0; width: 1px }
+    .menu-btn:focus-visible + label { outline: 2px solid #00d151 }
+    .menu-icon { display: block; cursor: pointer; padding: 28px 20px }
+    .navicon, .navicon::before, .navicon::after { display: block; background: #333; width: 18px; height: 2px; transition: .2s ease-out }
+    .navicon::before, .navicon::after { content: ""; position: absolute; transform: translateY(-5px) }
+    .navicon::after { transform: translateY(5px) }
+    :checked + label .navicon { background: transparent }
+    :checked + label .navicon::before { transform: rotate(45deg) }
+    :checked + label .navicon::after { transform: rotate(-45deg) }
+    .menu { display: block; width: 100%; overflow: hidden; max-height: 0; visibility: hidden; transition: max-height .2s ease-out, visibility .2s }
+    :checked ~ .menu { max-height: 340px; visibility: visible }
 }
