@@ -12,6 +12,7 @@
 #include <board.h>
 #include <button.h>
 #include <status-led.h>
+#include <led.h>
 #include <relay-channel.h>
 #include <relay-gpio.h>
 #include <remote-hvac-relay-channel.h>
@@ -89,6 +90,7 @@ static bsp_t brd_esp32_relay_ac_x1 = { .id = "ESP32-RELAY-AC-X1",
 bsp_t *const bsp = &brd_esp32_relay_ac_x1;
 
 static supla_status_led_t *status_led;
+static led_t              status_indicator_led;
 static supla_channel_t    *relay_channel;
 #ifdef CONFIG_BSP_ENABLE_HVAC
 static supla_channel_t *remote_hvac_receiver_channel;
@@ -137,12 +139,16 @@ esp_err_t board_early_init(void)
 esp_err_t board_supla_init(supla_dev_t *dev)
 {
     setting_t *led_setting = settings_pack_find(bsp->settings_pack, LED_SETTINGS_GR, "ONLINE");
+    const struct led_config gpio_led_conf = { .gpio = GPIO_NUM_23, .inv_logic = false };
+    esp_err_t err = led_init(&status_indicator_led, &gpio_led_conf);
+    if (err != ESP_OK)
+        return err;
 
     static button_t config_btn_conf = {
         .gpio = GPIO_NUM_0, .callback = button_cb //
     };
     struct status_led_config led_conf = {
-        .gpio = GPIO_NUM_23,
+        .led = status_indicator_led,
         .online_set = led_setting ? led_setting->boolean.val : false //
     };
     struct relay_channel_config relay_channel_conf = {
@@ -153,6 +159,13 @@ esp_err_t board_supla_init(supla_dev_t *dev)
 
     button_init(&config_btn_conf);
     status_led = supla_status_led_init(dev, &led_conf);
+    if (!status_led) {
+        err = led_delete(status_indicator_led);
+        if (err != ESP_OK)
+            ESP_LOGE(TAG, "Failed to clean up status LED: %s", esp_err_to_name(err));
+        status_indicator_led = NULL;
+        return ESP_FAIL;
+    }
 #ifdef CONFIG_BSP_ENABLE_HVAC
     setting_t *mode_setting = settings_pack_find(bsp->settings_pack, RELAY_SETTINGS_GR, "MODE");
     bool       use_remote_hvac_source = mode_setting &&

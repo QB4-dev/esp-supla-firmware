@@ -1,0 +1,11 @@
+menu "HVAC support"
+
+config BSP_ENABLE_HVAC
+    bool "Enable configurable HVAC channels"
+    default n
+    help
+        Enable per-channel label, Relay/Thermostat mode, and linked thermometer
+        settings, as well as local HVAC source selection. A remote HVAC source
+        is available from the HVAC source settings group regardless of this option.
+
+endmenu

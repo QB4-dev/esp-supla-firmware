@@ -5,6 +5,11 @@
  */
 
 #include "device.h"
+#include <stdio.h>
+#include <esp_system.h>
+#ifndef CONFIG_IDF_TARGET_ESP8266
+#include <esp_mac.h>
+#endif
 
 /**
  * @brief Define device event base
@@ -17,6 +22,7 @@ static const char *TAG = "DEV";
 static EventGroupHandle_t      dev_event_group;
 static esp_event_loop_handle_t event_loop_hdl;
 static TaskHandle_t            tsk_hdl;
+static char                    device_id[5];
 
 static void device_task_entry(void *arg)
 {
@@ -30,6 +36,14 @@ esp_err_t device_init(esp_event_handler_t ev_hdl, void *args)
 {
     esp_event_loop_args_t loop_args = { .queue_size = 4, .task_name = NULL };
     esp_err_t             esp_err;
+    uint8_t               mac[6];
+
+    esp_err = esp_efuse_mac_get_default(mac);
+    if (esp_err != ESP_OK) {
+        ESP_LOGE(TAG, "failed to read base MAC address: %s", esp_err_to_name(esp_err));
+        return esp_err;
+    }
+    snprintf(device_id, sizeof(device_id), "%02X%02X", mac[4], mac[5]);
 
     dev_event_group = xEventGroupCreate();
     if (!dev_event_group)
@@ -63,6 +77,11 @@ eh_failed:
 loop_failed:
     vEventGroupDelete(dev_event_group);
     return ESP_FAIL;
+}
+
+const char *device_get_id(void)
+{
+    return device_id;
 }
 
 EventBits_t device_get_event_bits(void)

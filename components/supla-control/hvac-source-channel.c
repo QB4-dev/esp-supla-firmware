@@ -378,7 +378,7 @@ supla_channel_t *hvac_source_channel_create(supla_dev_t                         
     return channel;
 }
 
-esp_err_t hvac_source_channel_set_enabled(supla_channel_t *source_channel, bool enabled)
+esp_err_t hvac_source_channel_set_active(supla_channel_t *source_channel, bool enabled)
 {
     hvac_source_channel_t *source = hvac_source_channel_from_channel(source_channel);
     esp_err_t              err = ESP_OK;
@@ -463,7 +463,7 @@ esp_err_t hvac_source_channel_delete(supla_channel_t *source_channel)
     if (has_thermostats)
         return ESP_ERR_INVALID_STATE;
 
-    esp_err_t err = hvac_source_channel_set_enabled(source_channel, false);
+    esp_err_t err = hvac_source_channel_set_active(source_channel, false);
     if (err != ESP_OK)
         return err;
 

@@ -1,5 +1,5 @@
 file(GLOB srcs "*.c")
-set(supla_indicators_requires esp-libsupla driver esp_timer color)
+set(supla_indicators_requires basic esp-libsupla driver esp_timer color)
 
 if(CONFIG_IDF_TARGET_ESP8266 OR IDF_TARGET STREQUAL "esp8266")
     list(REMOVE_ITEM srcs "${CMAKE_CURRENT_SOURCE_DIR}/status-led-rgb.c")
