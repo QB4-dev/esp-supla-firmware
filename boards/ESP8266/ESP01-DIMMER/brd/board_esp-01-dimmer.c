@@ -190,7 +190,7 @@ static void dimmer_identify_task(void *arg)
         return;
     }
 
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 2; i++) {
         rgbw->brightness = 100;
         if (ledc_dimmer_set_brightness(ledc_channel, &new_value) != SUPLA_RESULT_TRUE) {
             ESP_LOGE(TAG, "failed to turn on dimmer for identify");

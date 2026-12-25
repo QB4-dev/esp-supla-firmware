@@ -198,6 +198,93 @@ static void pulse_task(void *arg)
     }
 }
 
+static void rgbw_identify_task(void *arg)
+{
+    setting_t               *output_mode = settings_pack_find(bsp->settings_pack, MODE_SETTINGS_GR,
+                                                              "OUT");
+    supla_channel_t         *channels[4] = {};
+    TRGBW_Value              saved_values[4] = {};
+    TSD_SuplaChannelNewValue new_value = {};
+    TSD_SuplaChannelNewValue off_value = {};
+    TRGBW_Value             *rgbw = (TRGBW_Value *)&new_value.value;
+    int                      channel_count = 0;
+
+    (void)arg;
+
+    if (!output_mode) {
+        ESP_LOGE(TAG, "output_mode setting not found");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    switch (output_mode->oneof.val) {
+    case OUT_MODE_RGBW_CCT:
+        channels[channel_count++] = rgbw_channel;
+        break;
+    case OUT_MODE_4xDIMMER:
+        for (int led = LED0; led <= LED3; led++)
+            channels[channel_count++] = dimmer_channels[led];
+        break;
+    default:
+        ESP_LOGE(TAG, "unsupported output mode for identify");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    for (int i = 0; i < channel_count; i++) {
+        if (supla_channel_get_value(channels[i], &saved_values[i], sizeof(saved_values[i])) !=
+            SUPLA_RESULT_TRUE) {
+            ESP_LOGE(TAG, "failed to get channel value for identify");
+            vTaskDelete(NULL);
+            return;
+        }
+    }
+
+    rgbw->brightness = 100;
+    rgbw->colorBrightness = 100;
+    rgbw->R = 0xFF;
+    rgbw->G = 0xFF;
+    rgbw->B = 0xFF;
+    rgbw->whiteTemperature = 50;
+
+    for (int i = 0; i < 2; i++) {
+        for (int channel = 0; channel < channel_count; channel++) {
+            if (pca9632_channel_set_value(channels[channel], &new_value) != SUPLA_RESULT_TRUE) {
+                ESP_LOGE(TAG, "failed to turn on channel for identify");
+                goto restore_values;
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+
+        for (int channel = 0; channel < channel_count; channel++) {
+            if (pca9632_channel_set_value(channels[channel], &off_value) != SUPLA_RESULT_TRUE) {
+                ESP_LOGE(TAG, "failed to turn off channel for identify");
+                goto restore_values;
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+
+restore_values:
+    for (int i = 0; i < channel_count; i++) {
+        *rgbw = saved_values[i];
+        if (pca9632_channel_set_value(channels[i], &new_value) != SUPLA_RESULT_TRUE)
+            ESP_LOGE(TAG, "failed to restore channel value after identify");
+    }
+    vTaskDelete(NULL);
+}
+
+static int rgbw_on_identify_callback(supla_dev_t *dev)
+{
+    (void)dev;
+    if (xTaskCreate(rgbw_identify_task, "identify", 2048, NULL, tskIDLE_PRIORITY, NULL) !=
+        pdPASS) {
+        ESP_LOGE(TAG, "failed to create identify task");
+        return ESP_FAIL;
+    }
+    return 0;
+}
+
 esp_err_t board_supla_init(supla_dev_t *dev)
 {
     setting_t *output_mode = settings_pack_find(bsp->settings_pack, MODE_SETTINGS_GR, "OUT");
@@ -235,6 +322,11 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     } break;
     default:
         break;
+    }
+
+    if (supla_dev_set_identify_callback(dev, rgbw_on_identify_callback) != SUPLA_RESULT_TRUE) {
+        ESP_LOGE(TAG, "failed to set identify callback");
+        return ESP_FAIL;
     }
 
     xTaskCreate(&pulse_task, "pulse", 2048, NULL, tskIDLE_PRIORITY, NULL);
