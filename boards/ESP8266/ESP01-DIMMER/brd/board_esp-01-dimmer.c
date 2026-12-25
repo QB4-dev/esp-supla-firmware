@@ -176,6 +176,54 @@ static void pulse_task(void *arg)
     }
 }
 
+static void dimmer_identify_task(void *arg)
+{
+    TSD_SuplaChannelNewValue new_value = {};
+    TRGBW_Value             *rgbw = (TRGBW_Value *)&new_value.value;
+    uint8_t                  brightness;
+
+    (void)arg;
+
+    if (ledc_dimmer_get_brightness(ledc_channel, &brightness) != ESP_OK) {
+        ESP_LOGE(TAG, "failed to get dimmer brightness for identify");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    for (int i = 0; i < 3; i++) {
+        rgbw->brightness = 100;
+        if (ledc_dimmer_set_brightness(ledc_channel, &new_value) != SUPLA_RESULT_TRUE) {
+            ESP_LOGE(TAG, "failed to turn on dimmer for identify");
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+
+        rgbw->brightness = 0;
+        if (ledc_dimmer_set_brightness(ledc_channel, &new_value) != SUPLA_RESULT_TRUE) {
+            ESP_LOGE(TAG, "failed to turn off dimmer for identify");
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+
+    rgbw->brightness = brightness;
+    if (ledc_dimmer_set_brightness(ledc_channel, &new_value) != SUPLA_RESULT_TRUE) {
+        ESP_LOGE(TAG, "failed to restore dimmer brightness after identify");
+    }
+    vTaskDelete(NULL);
+}
+
+static int dimmer_on_identify_callback(supla_dev_t *dev)
+{
+    (void)dev;
+    if (xTaskCreate(dimmer_identify_task, "identify", 2048, NULL, tskIDLE_PRIORITY, NULL) !=
+        pdPASS) {
+        ESP_LOGE(TAG, "failed to create identify task");
+        return ESP_FAIL;
+    }
+    return 0;
+}
+
 #if defined CONFIG_BSP_ESP01_DIMMER_v1_0
 static void detect_cb(gpio_num_t pin_num, input_event_t event, void *arg)
 {
@@ -264,6 +312,10 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     input2_channel = supla_generic_input_create(&in2_conf);
 
     supla_dev_set_name(dev, bsp->id);
+    if (supla_dev_set_identify_callback(dev, dimmer_on_identify_callback) != SUPLA_RESULT_TRUE) {
+        ESP_LOGE(TAG, "failed to set identify callback");
+        return ESP_FAIL;
+    }
     supla_dev_add_channel(dev, ledc_channel);
     supla_dev_add_channel(dev, input1_channel);
     supla_dev_add_channel(dev, input2_channel);
@@ -423,6 +475,10 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     input1_channel = supla_exp_input_create(&input1_conf);
     input2_channel = supla_exp_input_create(&input2_conf);
 
+    if (supla_dev_set_identify_callback(dev, dimmer_on_identify_callback) != SUPLA_RESULT_TRUE) {
+        ESP_LOGE(TAG, "failed to set identify callback");
+        return ESP_FAIL;
+    }
     supla_dev_add_channel(dev, ledc_channel);
     supla_dev_add_channel(dev, input0_channel);
     supla_dev_add_channel(dev, input1_channel);

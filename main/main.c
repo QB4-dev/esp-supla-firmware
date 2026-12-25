@@ -91,6 +91,12 @@ static void dev_event_handler(void *event_handler_arg, esp_event_base_t event_ba
         webserver_stop();
         wifi_set_station_mode();
     } break;
+    case DEVICE_EVENT_SLEEP_INIT:
+        board_on_sleep_init();
+        break;
+    case DEVICE_EVENT_SLEEP_RESUME:
+        board_on_sleep_resume();
+        break;
     default:
         break;
     }

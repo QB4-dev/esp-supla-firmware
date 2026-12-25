@@ -14,3 +14,13 @@
 `make` for ESP8266-based boards with and ESP8266_RTOS SDK 
 
 `idf.py build` for ESP32-based boards with  and ESP-IDF SDK 
+
+## Device setup
+
+In configuration mode, use the SUPLA Android app's add-device wizard or
+connect to the device's `SUPLA-…` Wi-Fi network and open `http://192.168.4.1/`.
+Use **Save & restart** to apply the Wi-Fi and SUPLA settings. A blank password
+keeps the saved key only when the SSID is unchanged. Use **Config** for
+board-specific options or **Firmware** for OTA updates. Select the device
+name in the navbar to return to Setup. On mobile, tap the menu icon
+beside the name to expand or collapse the navigation links.

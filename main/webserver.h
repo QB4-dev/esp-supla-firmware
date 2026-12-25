@@ -11,6 +11,7 @@
 #include <esp-supla.h>
 #include <board.h>
 
+esp_err_t setup_handler(httpd_req_t *req);
 esp_err_t webserver_start(supla_dev_t **dev, const bsp_t *brd);
 esp_err_t webserver_stop(void);
 

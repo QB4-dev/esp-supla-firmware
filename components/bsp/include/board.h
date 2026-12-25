@@ -26,6 +26,9 @@ esp_err_t board_supla_init(supla_dev_t *dev);
 esp_err_t board_on_config_mode_init(void);
 esp_err_t board_on_config_mode_exit(void);
 
+esp_err_t board_on_sleep_init(void);
+esp_err_t board_on_sleep_resume(void);
+
 esp_err_t board_on_update_init(void);
 esp_err_t board_on_update_completed(void);
 esp_err_t board_on_update_fail(void);
