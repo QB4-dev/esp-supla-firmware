@@ -88,7 +88,7 @@ static bsp_t brd_esp01_dimmer = { .id = "ESP01_DIMMER",
                                   .ver = "1.1",
                                   .settings_pack = board_settings };
 
-static i2c_dev_t pca9536;
+static i2c_dev_t        pca9536;
 static supla_channel_t *input0_channel;
 static supla_channel_t *input1_channel;
 static supla_channel_t *input2_channel;
@@ -100,7 +100,7 @@ static supla_channel_t *ledc_channel;
 static bsp_t            brd_esp01_dimmer = { .id = "ESP01_DIMMER",
                                              .ver = "1.2",
                                              .settings_pack = board_settings };
-static i2c_dev_t pca9536;
+static i2c_dev_t        pca9536;
 static supla_channel_t *input0_channel;
 static supla_channel_t *input1_channel;
 static supla_channel_t *input2_channel;
@@ -112,7 +112,7 @@ bsp_t *const bsp = &brd_esp01_dimmer;
 static esp_err_t init_dimmer(void)
 {
     static rgbw_ledc_t dimmer;
-    esp_err_t err = rgbw_ledc_dimmer_init(&dimmer, GPIO_NUM_3, 1000);
+    esp_err_t          err = rgbw_ledc_dimmer_init(&dimmer, GPIO_NUM_3, 1000);
     if (err != ESP_OK)
         return err;
     ledc_channel = dimmer_channel_create(&dimmer.light);
@@ -238,14 +238,12 @@ static int dimmer_on_identify_callback(supla_dev_t *dev)
 #if defined CONFIG_BSP_ESP01_DIMMER_v1_0
 static void detect_cb(uint8_t pin_num, input_event_t event, void *arg)
 {
-    const char *events[] = { [INPUT_EVENT_INIT] = "INPUT_EVENT_INIT",
-                             [INPUT_EVENT_CLICK1] = "INPUT_EVENT_CLICK1",
-                             [INPUT_EVENT_CLICK2] = "INPUT_EVENT_CLICK2",
-                             [INPUT_EVENT_CLICK3] = "INPUT_EVENT_CLICK3",
-                             [INPUT_EVENT_CLICK4] = "INPUT_EVENT_CLICK4",
-                             [INPUT_EVENT_CLICK5] = "INPUT_EVENT_CLICK5",
-                             [INPUT_EVENT_HOLD] = "INPUT_EVENT_HOLD",
-                             [INPUT_EVENT_DONE] = "INPUT_EVENT_DONE" };
+    const char *events[] = {
+        [INPUT_EVENT_INIT] = "INPUT_EVENT_INIT",     [INPUT_EVENT_CLICK1] = "INPUT_EVENT_CLICK1",
+        [INPUT_EVENT_CLICK2] = "INPUT_EVENT_CLICK2", [INPUT_EVENT_CLICK3] = "INPUT_EVENT_CLICK3",
+        [INPUT_EVENT_CLICK4] = "INPUT_EVENT_CLICK4", [INPUT_EVENT_CLICK5] = "INPUT_EVENT_CLICK5",
+        [INPUT_EVENT_HOLD] = "INPUT_EVENT_HOLD",     [INPUT_EVENT_DONE] = "INPUT_EVENT_DONE"
+    };
 
     TSD_SuplaChannelNewValue new_value = {};
     TRGBW_Value             *rgbw = (TRGBW_Value *)&new_value.value;
@@ -447,7 +445,7 @@ esp_err_t board_supla_init(supla_dev_t *dev)
         .input = &inputs[1].input,
         .id = 1,
         .active_level = active_lvl_set ? active_lvl_set->oneof.val : ACTIVE_HIGH,
-        .filter_samples = 10,
+        .filter_samples = 3,
         .on_event_cb = input_calback,
         .action_trigger_caps = SUPLA_ACTION_CAP_TURN_ON,
         .related_channel = &ledc_channel //
@@ -458,7 +456,7 @@ esp_err_t board_supla_init(supla_dev_t *dev)
         .input = &inputs[2].input,
         .id = 2,
         .active_level = active_lvl_set ? active_lvl_set->oneof.val : ACTIVE_HIGH,
-        .filter_samples = 10,
+        .filter_samples = 3,
         .on_event_cb = input_calback,
         .action_trigger_caps = SUPLA_ACTION_CAP_TURN_ON,
         .related_channel = &ledc_channel //
