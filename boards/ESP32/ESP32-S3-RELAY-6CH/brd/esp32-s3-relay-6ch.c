@@ -397,13 +397,13 @@ static esp_err_t board_rtc_init(i2c_dev_t *i2c_rtc)
     i2c_rtc->cfg.scl_pullup_en = true;
     i2c_rtc->cfg.sda_pullup_en = true;
 
-    err = ds3231_init_desc(i2c_rtc, I2C_NUM_0, GPIO_NUM_4, GPIO_NUM_5);
+    err = rtc_ds3231_init(i2c_rtc, I2C_NUM_0, GPIO_NUM_4, GPIO_NUM_5);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Failed to initialize  DS3231 RTC: %s", esp_err_to_name(err));
         return err;
     }
 
-    err = ds3231_get_time(i2c_rtc, &tm);
+    err = rtc_ds3231_get_time(i2c_rtc, &tm);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to get RTC time: %s", esp_err_to_name(err));
         return err;
@@ -456,7 +456,7 @@ static int supla_server_rtc_sync(supla_dev_t *dev, TSDC_UserLocalTimeResult *lt)
     tm.tm_sec = lt->sec;
     tm.tm_isdst = -1; //use timezone data to determine if DST is used
 
-    esp_err_t err = ds3231_set_time(&ds3231_rtc, &tm);
+    esp_err_t err = rtc_ds3231_set_time(&ds3231_rtc, &tm);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to set RTC time: %s", esp_err_to_name(err));
     }

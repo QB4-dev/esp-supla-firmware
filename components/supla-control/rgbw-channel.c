@@ -6,250 +6,192 @@
 
 #include "include/rgbw-channel.h"
 #include <stdlib.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <esp-supla.h>
 
 static const char *TAG = "RGBW-CH";
 
-struct rgbw_nvs_state {
-    int active_func;
-};
-
 struct rgbw_channel_data {
-    struct rgbw_channel_config config;
-    struct rgbw_nvs_state      nvs_state;
-    uint32_t                   duty_res;
-
-    ledc_channel_config_t ledc_r;
-    ledc_channel_config_t ledc_g;
-    ledc_channel_config_t ledc_b;
-    ledc_channel_config_t ledc_ww;
-    ledc_channel_config_t ledc_cw;
+    const rgbw_t      *light;
+    int                active_func;
+    unsigned int       supported;
+    SemaphoreHandle_t  mutex;
+    esp_timer_handle_t timer;
+    rgbw_value_t       current, target;
+    bool               write_failed;
 };
+
+static esp_err_t select_function(struct rgbw_channel_data *data, int function)
+{
+    rgbw_mode_t  mode;
+    unsigned int bit;
+    switch (function) {
+    case SUPLA_CHANNELFNC_DIMMER:
+        mode = RGBW_DIMMER;
+        bit = SUPLA_RGBW_BIT_FUNC_DIMMER;
+        break;
+    case SUPLA_CHANNELFNC_RGBLIGHTING:
+        mode = RGBW_RGB;
+        bit = SUPLA_RGBW_BIT_FUNC_RGB_LIGHTING;
+        break;
+    case SUPLA_CHANNELFNC_DIMMERANDRGBLIGHTING:
+        mode = RGBW_RGB_WHITE;
+        bit = SUPLA_RGBW_BIT_FUNC_DIMMER_AND_RGB_LIGHTING;
+        break;
+    case SUPLA_CHANNELFNC_DIMMER_CCT:
+        mode = RGBW_CCT;
+        bit = SUPLA_RGBW_BIT_FUNC_DIMMER_CCT;
+        break;
+    case SUPLA_CHANNELFNC_DIMMER_CCT_AND_RGB:
+        mode = RGBW_RGB_CCT;
+        bit = SUPLA_RGBW_BIT_FUNC_DIMMER_CCT_AND_RGB;
+        break;
+    default:
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    if (!(data->supported & bit))
+        return ESP_ERR_NOT_SUPPORTED;
+    if (!xSemaphoreTake(data->mutex, pdMS_TO_TICKS(1000)))
+        return ESP_ERR_TIMEOUT;
+    data->active_func = function;
+    data->target.mode = mode;
+    xSemaphoreGive(data->mutex);
+    return ESP_OK;
+}
 
 static int rgbw_channel_init(supla_channel_t *ch)
 {
     struct rgbw_channel_data *data = supla_channel_get_data(ch);
-    const int                 ch_num = supla_channel_get_assigned_number(ch);
-    esp_err_t                 rc;
-
-    ESP_LOGI(TAG, "ch[%d] init", ch_num);
-    rc = supla_esp_nvs_channel_state_restore(ch, &data->nvs_state, sizeof(data->nvs_state));
-    if (rc == ESP_OK) {
-        ESP_LOGI(TAG, "ch[%d] nvs read OK:func=%d", ch_num, data->nvs_state.active_func);
-        supla_channel_set_active_function(ch, data->nvs_state.active_func);
-    }
+    int                       function;
+    if (supla_esp_nvs_channel_state_restore(ch, &function, sizeof(function)) == ESP_OK &&
+        select_function(data, function) == ESP_OK)
+        supla_channel_set_active_function(ch, function);
     return SUPLA_RESULTCODE_TRUE;
 }
 
 static int rgbw_channel_on_cfg_recv(supla_channel_t *ch, TSD_ChannelConfig *config)
 {
     struct rgbw_channel_data *data = supla_channel_get_data(ch);
-    ESP_LOGI(TAG, "ch[%d] got config fn=%d", config->ChannelNumber, config->Func);
+    esp_err_t                 err = select_function(data, config->Func);
+    if (err != ESP_OK)
+        return err;
+    return supla_esp_nvs_channel_state_store(ch, &data->active_func, sizeof(data->active_func));
+}
 
-    switch (config->Func) {
-    case SUPLA_CHANNELFNC_DIMMER:
-    case SUPLA_CHANNELFNC_RGBLIGHTING:
-    case SUPLA_CHANNELFNC_DIMMERANDRGBLIGHTING:
-    case SUPLA_CHANNELFNC_DIMMER_CCT:
-    case SUPLA_CHANNELFNC_DIMMER_CCT_AND_RGB:
-        data->nvs_state.active_func = config->Func;
-        supla_esp_nvs_channel_state_store(ch, &data->nvs_state, sizeof(data->nvs_state));
-        break;
-    default:
-        break;
-    }
-    return ESP_OK;
+static uint8_t step(uint8_t value, uint8_t target, int delta)
+{
+    if (target > value + delta)
+        return value + delta;
+    if (target < value - delta)
+        return value - delta;
+    return target;
+}
+
+static void fade_tick(void *arg)
+{
+    struct rgbw_channel_data *data = arg;
+    if (!xSemaphoreTake(data->mutex, 0))
+        return;
+    rgbw_value_t       *v = &data->current;
+    const rgbw_value_t *t = &data->target;
+    v->mode = t->mode;
+    v->brightness = step(v->brightness, t->brightness, 1);
+    v->color_brightness = step(v->color_brightness, t->color_brightness, 1);
+    v->red = step(v->red, t->red, 5);
+    v->green = step(v->green, t->green, 5);
+    v->blue = step(v->blue, t->blue, 5);
+    v->temperature = step(v->temperature, t->temperature, 5);
+    rgbw_value_t value = *v;
+    xSemaphoreGive(data->mutex);
+
+    esp_err_t err = rgbw_set(data->light, &value);
+    if (err != ESP_OK && !data->write_failed)
+        ESP_LOGE(TAG, "light update failed: %d", err);
+    data->write_failed = err != ESP_OK;
 }
 
 int rgbw_channel_set_value(supla_channel_t *ch, TSD_SuplaChannelNewValue *new_value)
 {
-    struct rgbw_channel_data   *data = supla_channel_get_data(ch);
-    struct rgbw_channel_config *conf = &data->config;
-    const int                   active_func = data->nvs_state.active_func;
-    TRGBW_Value                *rgbw = (TRGBW_Value *)new_value->value;
-
-    uint32_t r, g, b, w, cb, wt;
-    uint32_t cold, warm;
-    uint32_t f = conf->fade_time;
-
-    supla_log(LOG_INFO, "new RGBW val: R=%d G=%d B=%d CB=%d W=%d", rgbw->R, rgbw->G, rgbw->B,
-              rgbw->colorBrightness, rgbw->brightness);
-
-    cb = rgbw->colorBrightness;
-    r = ((rgbw->R * cb) / 100 * data->duty_res) / 100;
-    g = ((rgbw->G * cb) / 100 * data->duty_res) / 100;
-    b = ((rgbw->B * cb) / 100 * data->duty_res) / 100;
-    w = (rgbw->brightness * data->duty_res) / 100;
-    wt = rgbw->whiteTemperature;
-
-    cold = (wt * w) / 100;
-    warm = ((100 - wt) * w) / 100;
-
-    switch (active_func) {
-    case SUPLA_CHANNELFNC_DIMMER: {
-        ledc_set_fade_with_time(data->ledc_r.speed_mode, data->ledc_r.channel, w, f);
-        ledc_set_fade_with_time(data->ledc_g.speed_mode, data->ledc_g.channel, w, f);
-        ledc_set_fade_with_time(data->ledc_b.speed_mode, data->ledc_b.channel, w, f);
-
-        ledc_fade_start(data->ledc_r.speed_mode, data->ledc_r.channel, LEDC_FADE_NO_WAIT);
-        ledc_fade_start(data->ledc_g.speed_mode, data->ledc_g.channel, LEDC_FADE_NO_WAIT);
-        ledc_fade_start(data->ledc_b.speed_mode, data->ledc_b.channel, LEDC_FADE_NO_WAIT);
-
-        if (conf->gpio_ww != GPIO_NUM_NC) {
-            ledc_set_fade_with_time(data->ledc_ww.speed_mode, data->ledc_ww.channel, w, f);
-            ledc_fade_start(data->ledc_ww.speed_mode, data->ledc_ww.channel, LEDC_FADE_NO_WAIT);
-        }
-
-        if (conf->gpio_cw != GPIO_NUM_NC) {
-            ledc_set_fade_with_time(data->ledc_cw.speed_mode, data->ledc_cw.channel, w, f);
-            ledc_fade_start(data->ledc_cw.speed_mode, data->ledc_cw.channel, LEDC_FADE_NO_WAIT);
-        }
-    } break;
-    case SUPLA_CHANNELFNC_RGBLIGHTING:
-    case SUPLA_CHANNELFNC_DIMMERANDRGBLIGHTING:
-    case SUPLA_CHANNELFNC_DIMMER_CCT_AND_RGB: {
-        ledc_set_fade_with_time(data->ledc_r.speed_mode, data->ledc_r.channel, r, f);
-        ledc_set_fade_with_time(data->ledc_g.speed_mode, data->ledc_g.channel, g, f);
-        ledc_set_fade_with_time(data->ledc_b.speed_mode, data->ledc_b.channel, b, f);
-
-        ledc_fade_start(data->ledc_r.speed_mode, data->ledc_r.channel, LEDC_FADE_NO_WAIT);
-        ledc_fade_start(data->ledc_g.speed_mode, data->ledc_g.channel, LEDC_FADE_NO_WAIT);
-        ledc_fade_start(data->ledc_b.speed_mode, data->ledc_b.channel, LEDC_FADE_NO_WAIT);
-
-        if (active_func == SUPLA_CHANNELFNC_DIMMERANDRGBLIGHTING) {
-            if (conf->gpio_ww != GPIO_NUM_NC) {
-                ledc_set_fade_with_time(data->ledc_ww.speed_mode, data->ledc_ww.channel, w, f);
-                ledc_fade_start(data->ledc_ww.speed_mode, data->ledc_ww.channel, LEDC_FADE_NO_WAIT);
-            }
-
-            if (conf->gpio_cw != GPIO_NUM_NC) {
-                ledc_set_fade_with_time(data->ledc_cw.speed_mode, data->ledc_cw.channel, w, f);
-                ledc_fade_start(data->ledc_cw.speed_mode, data->ledc_cw.channel, LEDC_FADE_NO_WAIT);
-            }
-        } else if (active_func == SUPLA_CHANNELFNC_DIMMER_CCT_AND_RGB) {
-            if (conf->gpio_ww != GPIO_NUM_NC) {
-                ledc_set_fade_with_time(data->ledc_ww.speed_mode, data->ledc_ww.channel, warm, f);
-                ledc_fade_start(data->ledc_ww.speed_mode, data->ledc_ww.channel, LEDC_FADE_NO_WAIT);
-            }
-
-            if (conf->gpio_cw != GPIO_NUM_NC) {
-                ledc_set_fade_with_time(data->ledc_cw.speed_mode, data->ledc_cw.channel, cold, f);
-                ledc_fade_start(data->ledc_cw.speed_mode, data->ledc_cw.channel, LEDC_FADE_NO_WAIT);
-            }
-        }
-    } break;
-    case SUPLA_CHANNELFNC_DIMMER_CCT: {
-        if (conf->gpio_ww != GPIO_NUM_NC) {
-            ledc_set_fade_with_time(data->ledc_ww.speed_mode, data->ledc_ww.channel, warm, f);
-            ledc_fade_start(data->ledc_ww.speed_mode, data->ledc_ww.channel, LEDC_FADE_NO_WAIT);
-        }
-
-        if (conf->gpio_cw != GPIO_NUM_NC) {
-            ledc_set_fade_with_time(data->ledc_cw.speed_mode, data->ledc_cw.channel, cold, f);
-            ledc_fade_start(data->ledc_cw.speed_mode, data->ledc_cw.channel, LEDC_FADE_NO_WAIT);
-        }
-    } break;
-    default:
-        break;
+    if (!ch || !new_value)
+        return SUPLA_RESULT_FALSE;
+    struct rgbw_channel_data *data = supla_channel_get_data(ch);
+    TRGBW_Value              *rgbw = (TRGBW_Value *)new_value->value;
+    if (!xSemaphoreTake(data->mutex, pdMS_TO_TICKS(1000)))
+        return SUPLA_RESULT_FALSE;
+    rgbw_value_t value = {
+        .mode = data->target.mode,
+        .brightness = rgbw->brightness,
+        .color_brightness = rgbw->colorBrightness,
+        .red = rgbw->R,
+        .green = rgbw->G,
+        .blue = rgbw->B,
+        .temperature = rgbw->whiteTemperature,
+    };
+    if (rgbw_validate(&value) != ESP_OK) {
+        xSemaphoreGive(data->mutex);
+        ESP_LOGE(TAG, "invalid light value");
+        return SUPLA_RESULT_FALSE;
     }
-
+    data->target = value;
+    xSemaphoreGive(data->mutex);
+    if (!data->timer && rgbw_set(data->light, &value) != ESP_OK)
+        return SUPLA_RESULT_FALSE;
     return supla_channel_set_rgbw_value(ch, rgbw);
 }
 
-supla_channel_t *rgbw_channel_create(const struct rgbw_channel_config *conf)
+supla_channel_t *rgbw_channel_create(const struct rgbw_channel_config *config)
 {
-    supla_channel_config_t supla_channel_config = {
+    if (!config || !config->light || !config->light->backend)
+        return NULL;
+    bool                   fixed = config->supported_functions == SUPLA_RGBW_BIT_FUNC_DIMMER;
+    supla_channel_config_t conf = {
         .type = SUPLA_CHANNELTYPE_DIMMER,
-        .supported_functions = SUPLA_RGBW_BIT_FUNC_DIMMER | SUPLA_RGBW_BIT_FUNC_RGB_LIGHTING |
-                               SUPLA_RGBW_BIT_FUNC_DIMMER_AND_RGB_LIGHTING |
-                               SUPLA_RGBW_BIT_FUNC_DIMMER_CCT |
-                               SUPLA_RGBW_BIT_FUNC_DIMMER_CCT_AND_RGB,
-        .default_function = SUPLA_CHANNELFNC_RGBLIGHTING,
-        .flags = SUPLA_CHANNEL_FLAG_CHANNELSTATE, //SUPLA_CHANNEL_FLAG_RGBW_COMMANDS_SUPPORTED
-        .on_channel_init = rgbw_channel_init,
+        .supported_functions = config->supported_functions,
+        .default_function = config->default_function,
+        .default_caption = config->caption,
+        .flags = SUPLA_CHANNEL_FLAG_CHANNELSTATE,
+        .on_channel_init = fixed ? NULL : rgbw_channel_init,
         .on_set_value = rgbw_channel_set_value,
-        .on_config_recv = rgbw_channel_on_cfg_recv
+        .on_config_recv = fixed ? NULL : rgbw_channel_on_cfg_recv,
     };
-
-    ledc_timer_config_t ledc_timer_conf = {
-        .timer_num = LEDC_TIMER_0,            // timer index
-        .duty_resolution = LEDC_TIMER_13_BIT, // resolution of PWM duty
-        .speed_mode = LEDC_LOW_SPEED_MODE,    // timer mode
-        .freq_hz = 200,                       // frequency of PWM signal
-    };
-
-    struct rgbw_channel_data *data;
-
-    supla_channel_t *ch = supla_channel_create(&supla_channel_config);
+    if (config->rgbw_commands)
+        conf.flags |= SUPLA_CHANNEL_FLAG_RGBW_COMMANDS_SUPPORTED;
+    struct rgbw_channel_data *data = calloc(1, sizeof(*data));
+    if (!data)
+        return NULL;
+    data->light = config->light;
+    data->supported = config->supported_functions;
+    data->mutex = xSemaphoreCreateMutex();
+    supla_channel_t *ch = NULL;
+    if (!data->mutex || select_function(data, config->default_function) != ESP_OK)
+        goto fail;
+    ch = supla_channel_create(&conf);
     if (!ch)
-        return NULL;
-
-    data = malloc(sizeof(struct rgbw_channel_data));
-    if (!data) {
-        supla_channel_free(ch);
-        return NULL;
-    }
-
-    data->config = *conf;
-    // Configure LEDC channels for RGBW
-    data->ledc_r.channel = LEDC_CHANNEL_0;
-    data->ledc_r.gpio_num = conf->gpio_r;
-    data->ledc_r.speed_mode = LEDC_LOW_SPEED_MODE;
-    data->ledc_r.hpoint = 0;
-    data->ledc_r.timer_sel = LEDC_TIMER_0;
-    data->ledc_r.duty = 0;
-
-    data->ledc_g.channel = LEDC_CHANNEL_1;
-    data->ledc_g.gpio_num = conf->gpio_g;
-    data->ledc_g.speed_mode = LEDC_LOW_SPEED_MODE;
-    data->ledc_g.hpoint = 0;
-    data->ledc_g.timer_sel = LEDC_TIMER_0;
-    data->ledc_g.duty = 0;
-
-    data->ledc_b.channel = LEDC_CHANNEL_2;
-    data->ledc_b.gpio_num = conf->gpio_b;
-    data->ledc_b.speed_mode = LEDC_LOW_SPEED_MODE;
-    data->ledc_b.hpoint = 0;
-    data->ledc_b.timer_sel = LEDC_TIMER_0;
-    data->ledc_b.duty = 0;
-
-    if (conf->gpio_ww != GPIO_NUM_NC) {
-        data->ledc_ww.channel = LEDC_CHANNEL_3;
-        data->ledc_ww.gpio_num = conf->gpio_ww;
-        data->ledc_ww.speed_mode = LEDC_LOW_SPEED_MODE;
-        data->ledc_ww.hpoint = 0;
-        data->ledc_ww.timer_sel = LEDC_TIMER_0;
-        data->ledc_ww.duty = 0;
-    }
-
-    if (conf->gpio_cw != GPIO_NUM_NC) {
-        data->ledc_cw.channel = LEDC_CHANNEL_4;
-        data->ledc_cw.gpio_num = conf->gpio_cw;
-        data->ledc_cw.speed_mode = LEDC_LOW_SPEED_MODE;
-        data->ledc_cw.hpoint = 0;
-        data->ledc_cw.timer_sel = LEDC_TIMER_0;
-        data->ledc_cw.duty = 0;
-    }
-
-    //fade_time can't be less than 10
-    data->config.fade_time = conf->fade_time ? conf->fade_time : 10;
-    data->duty_res = (1 << ledc_timer_conf.duty_resolution) - 1;
-
+        goto fail;
     supla_channel_set_data(ch, data);
-    ledc_timer_config(&ledc_timer_conf);
-
-    ledc_channel_config(&data->ledc_r);
-    ledc_channel_config(&data->ledc_g);
-    ledc_channel_config(&data->ledc_b);
-
-    if (conf->gpio_ww != GPIO_NUM_NC)
-        ledc_channel_config(&data->ledc_ww);
-
-    if (conf->gpio_cw != GPIO_NUM_NC)
-        ledc_channel_config(&data->ledc_cw);
-
-    ledc_fade_func_install(0);
+    if (config->software_fade) {
+        esp_timer_create_args_t args = {
+            .name = "rgb-fade",
+            .dispatch_method = ESP_TIMER_TASK,
+            .callback = fade_tick,
+            .arg = data,
+        };
+        if (esp_timer_create(&args, &data->timer) != ESP_OK ||
+            esp_timer_start_periodic(data->timer, 10000) != ESP_OK)
+            goto fail;
+    }
     return ch;
+fail:
+    ESP_LOGE(TAG, "channel initialization failed");
+    if (data->timer)
+        esp_timer_delete(data->timer);
+    if (ch)
+        supla_channel_free(ch);
+    if (data->mutex)
+        vSemaphoreDelete(data->mutex);
+    free(data);
+    return NULL;
 }

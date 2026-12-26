@@ -20,16 +20,16 @@
 
 static const char *TAG = "BSP";
 
-static const char *dht_type_labels[] = { [DHT_TYPE_DHT11] = "DHT11",
-                                         [DHT_TYPE_AM2301] = "AM2301",
-                                         [DHT_TYPE_SI7021] = "SI7021",
+static const char *dht_type_labels[] = { [THERMOMETER_DHT11] = "DHT11",
+                                         [THERMOMETER_AM2301] = "AM2301",
+                                         [THERMOMETER_SI7021] = "SI7021",
                                          NULL };
 
 static setting_t sensor_settings[] = {
     { .id = "TYPE",
       .label = "SENSOR_TYPE",
       .type = SETTING_TYPE_ONEOF,
-      .oneof = { DHT_TYPE_DHT11, DHT_TYPE_DHT11, dht_type_labels } },
+      .oneof = { THERMOMETER_DHT11, THERMOMETER_DHT11, dht_type_labels } },
     {} //last element
 };
 
@@ -78,8 +78,8 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     settings_nvs_read(bsp->settings_pack);
     setting_t *dht_type_set = settings_pack_find(bsp->settings_pack, "DHT", "TYPE");
 
-    dht_sensor_type_t sensor_type =
-        dht_type_set ? dht_type_set->oneof.val : DHT_TYPE_AM2301;
+    thermometer_dht_model_t sensor_type =
+        dht_type_set ? dht_type_set->oneof.val : THERMOMETER_AM2301;
     esp_err_t err = thermometer_dht_init(&dht_thermometer, sensor_type, GPIO_NUM_2);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to initialize DHT thermometer: %s", esp_err_to_name(err));

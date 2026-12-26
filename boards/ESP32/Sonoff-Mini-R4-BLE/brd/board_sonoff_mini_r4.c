@@ -8,6 +8,7 @@
 #include <status-led.h>
 #include <led.h>
 #include <generic-input.h>
+#include <input-gpio.h>
 #include <lampsmart-ble-channel.h>
 #ifdef CONFIG_BSP_SONOFF_MINI_R4
 
@@ -102,7 +103,7 @@ static void button_cb(button_t *btn, button_state_t state)
     }
 }
 
-static void switch_cb(gpio_num_t pin_num, input_event_t event, void *arg)
+static void switch_cb(uint8_t pin_num, input_event_t event, void *arg)
 {
     TSD_SuplaChannelNewValue new_value = {};
     TRGBW_Value             *rgbw = (TRGBW_Value *)&new_value.value;
@@ -180,10 +181,12 @@ esp_err_t board_supla_init(supla_dev_t *dev)
 
     ble_channel = lamp_ble_channel_create(&ble_channel_conf);
 
+    static input_gpio_t switch_input;
+    ESP_ERROR_CHECK(input_gpio_init(&switch_input, GPIO_NUM_27, GPIO_PULLUP_ONLY));
     struct generic_input_config sw_conf = {
-        .gpio = GPIO_NUM_27,
+        .input = &switch_input.input,
+        .id = GPIO_NUM_27,
         .active_level = ACTIVE_LOW,
-        .pull_mode = PULL_UP,
         .action_trigger_caps = SUPLA_ACTION_CAP_SHORT_PRESS_x1 | SUPLA_ACTION_CAP_SHORT_PRESS_x2 |
                                SUPLA_ACTION_CAP_SHORT_PRESS_x3 | SUPLA_ACTION_CAP_SHORT_PRESS_x4 |
                                SUPLA_ACTION_CAP_SHORT_PRESS_x5 | SUPLA_ACTION_CAP_HOLD,
@@ -192,6 +195,10 @@ esp_err_t board_supla_init(supla_dev_t *dev)
         .arg = ble_channel //
     };
     sw_channel = supla_generic_input_create(&sw_conf);
+    if (!sw_channel) {
+        ESP_LOGE(TAG, "Failed to create switch input channel");
+        return ESP_FAIL;
+    }
 
     supla_dev_add_channel(dev, ble_channel);
     supla_dev_add_channel(dev, sw_channel);

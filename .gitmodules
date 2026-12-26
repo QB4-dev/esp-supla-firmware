@@ -1,6 +1,3 @@
-[submodule "components/esp-idf-lib"]
-	path = components/esp-idf-lib
-	url = https://github.com/UncleRus/esp-idf-lib
 [submodule "components/esp-libsupla"]
 	path = components/esp-libsupla
 	url = https://github.com/QB4-dev/esp-libsupla
@@ -16,3 +13,24 @@
 [submodule "components/esp-lampsmart-ble"]
 	path = components/esp-lampsmart-ble
 	url = https://github.com/QB4-dev/esp-lampsmart-ble
+[submodule "components/button"]
+	path = components/button
+	url = https://github.com/esp-idf-lib/button.git
+[submodule "components/dht"]
+	path = components/thermometer-dht/dht
+	url = https://github.com/esp-idf-lib/dht.git
+[submodule "components/ds3231"]
+	path = components/thermometer-ds3231/ds3231
+	url = https://github.com/esp-idf-lib/ds3231.git
+[submodule "components/esp_idf_lib_helpers"]
+	path = components/esp_idf_lib_helpers
+	url = https://github.com/esp-idf-lib/esp_idf_lib_helpers.git
+[submodule "components/i2cdev"]
+	path = components/i2cdev
+	url = https://github.com/esp-idf-lib/i2cdev.git
+[submodule "components/pca9557"]
+	path = components/input-pca9557/pca9557
+	url = https://github.com/esp-idf-lib/pca9557.git
+[submodule "components/pca9632"]
+	path = components/rgbw-pca9632/pca9632
+	url = https://github.com/esp-idf-lib/pca9632.git

@@ -19,7 +19,7 @@ extern "C" {
 #include <stdint.h>
 #include <esp_err.h>
 #include <driver/gpio.h>
-#include <color.h>
+#include <led.h>
 #include <led_strip.h>
 
 #include <libsupla/device.h>
@@ -36,7 +36,7 @@ struct status_led_rgb_config {
     gpio_num_t           gpio;         /**< GPIO used to drive status LED output. */
     led_model_t          type;         /**< Type of LED strip. */
     led_color_component_format_t pixel_format; /**< Color channel order of the LED. */
-    rgb_t                color;        /**< Color of the RGB LED (green if zero-initialized). */
+    led_rgb_t            color;        /**< Color of the RGB LED (green if zero-initialized). */
     bool             online_set; /**< LED steady state in ONLINE mode (true: ON, false: OFF). */
 };
 
@@ -59,7 +59,7 @@ supla_status_led_rgb_t supla_status_led_rgb_init(supla_dev_t                    
  * @param off_ms Time in milliseconds to keep the LED off; zero means always on.
  * @return ESP_OK on success.
  */
-esp_err_t supla_status_led_rgb_set(supla_status_led_rgb_t led, rgb_t color, uint16_t on_ms,
+esp_err_t supla_status_led_rgb_set(supla_status_led_rgb_t led, led_rgb_t color, uint16_t on_ms,
                                    uint16_t off_ms);
 
 /**

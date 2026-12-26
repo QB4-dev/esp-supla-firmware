@@ -19,7 +19,7 @@ struct led_rgb_data {
     struct status_led_rgb_config conf;
     supla_dev_t                 *supla_dev;
     led_strip_handle_t           strip;
-    rgb_t                        color;
+    led_rgb_t                    color;
     bool                         on;
     bool                         manual;
     uint16_t                     ontime, offtime;
@@ -29,7 +29,7 @@ struct led_rgb_data {
 
 static esp_err_t led_rgb_write(struct led_rgb_data *led)
 {
-    rgb_t color = led->on ? led->color : rgb_from_values(0, 0, 0);
+    led_rgb_t color = led->on ? led->color : (led_rgb_t){ 0 };
     esp_err_t err = led_strip_set_pixel(led->strip, 0, color.r, color.g, color.b);
     if (err != ESP_OK)
         return err;
@@ -146,7 +146,9 @@ supla_status_led_rgb_t supla_status_led_rgb_init(supla_dev_t                    
 
     led->conf = *config;
     led->supla_dev = dev;
-    led->color = rgb_is_zero(config->color) ? rgb_from_values(0, 255, 0) : config->color;
+    led->color = config->color;
+    if (!led->color.r && !led->color.g && !led->color.b)
+        led->color.g = 255;
     led_strip_config_t strip_config = {
         .strip_gpio_num = config->gpio,
         .max_leds = 1,
@@ -201,7 +203,7 @@ supla_status_led_rgb_t supla_status_led_rgb_init(supla_dev_t                    
     return led;
 }
 
-esp_err_t supla_status_led_rgb_set(supla_status_led_rgb_t led, rgb_t color, uint16_t ontime_ms,
+esp_err_t supla_status_led_rgb_set(supla_status_led_rgb_t led, led_rgb_t color, uint16_t ontime_ms,
                                    uint16_t offtime_ms)
 {
     struct led_rgb_data *data = led;

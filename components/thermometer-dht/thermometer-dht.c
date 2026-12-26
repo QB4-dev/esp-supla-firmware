@@ -1,4 +1,5 @@
 #include "include/thermometer-dht.h"
+#include <dht.h>
 #include <math.h>
 #include <string.h>
 
@@ -13,7 +14,12 @@ static esp_err_t thermometer_dht_read_measurements(void *context, float *tempera
     if (!sensor || (!temperature_c && !humidity_percent))
         return ESP_ERR_INVALID_ARG;
 
-    rc = dht_read_float_data(sensor->sensor_type, sensor->gpio_num, &humidity, &temperature);
+    static const dht_sensor_type_t models[] = {
+        [THERMOMETER_DHT11] = DHT_TYPE_DHT11,
+        [THERMOMETER_AM2301] = DHT_TYPE_AM2301,
+        [THERMOMETER_SI7021] = DHT_TYPE_SI7021,
+    };
+    rc = dht_read_float_data(models[sensor->sensor_type], sensor->gpio_num, &humidity, &temperature);
     if (rc != ESP_OK)
         return rc;
     if (!isfinite(humidity) || !isfinite(temperature))
@@ -30,10 +36,10 @@ static const thermometer_backend_t thermometer_dht_backend = {
     .read_measurements = thermometer_dht_read_measurements,
 };
 
-esp_err_t thermometer_dht_init(thermometer_dht_t *sensor, dht_sensor_type_t sensor_type,
+esp_err_t thermometer_dht_init(thermometer_dht_t *sensor, thermometer_dht_model_t sensor_type,
                                gpio_num_t gpio_num)
 {
-    if (!sensor || sensor_type < DHT_TYPE_DHT11 || sensor_type > DHT_TYPE_SI7021 ||
+    if (!sensor || sensor_type < THERMOMETER_DHT11 || sensor_type > THERMOMETER_SI7021 ||
         gpio_num < 0 || gpio_num >= 64)
         return ESP_ERR_INVALID_ARG;
 

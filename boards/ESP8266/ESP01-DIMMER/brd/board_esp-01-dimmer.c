@@ -10,10 +10,11 @@
 #include "freertos/event_groups.h"
 
 #include <board.h>
-#include <pca9557.h>
+#include <input-pca9557.h>
 #include <generic-input.h>
-#include <exp-input.h>
-#include <ledc-channel.h>
+#include <input-gpio.h>
+#include <rgbw-ledc.h>
+#include <dimmer-channel.h>
 
 #define IN1_SETTINGS_GR "IN1"
 #define IN2_SETTINGS_GR "IN2"
@@ -87,7 +88,7 @@ static bsp_t brd_esp01_dimmer = { .id = "ESP01_DIMMER",
                                   .ver = "1.1",
                                   .settings_pack = board_settings };
 
-static i2c_dev_t        pca9536;
+static i2c_dev_t pca9536;
 static supla_channel_t *input0_channel;
 static supla_channel_t *input1_channel;
 static supla_channel_t *input2_channel;
@@ -99,7 +100,7 @@ static supla_channel_t *ledc_channel;
 static bsp_t            brd_esp01_dimmer = { .id = "ESP01_DIMMER",
                                              .ver = "1.2",
                                              .settings_pack = board_settings };
-static i2c_dev_t        pca9536;
+static i2c_dev_t pca9536;
 static supla_channel_t *input0_channel;
 static supla_channel_t *input1_channel;
 static supla_channel_t *input2_channel;
@@ -107,6 +108,16 @@ static supla_channel_t *ledc_channel;
 #endif //CONFIG_BSP_ESP01_DIMMER_v1_2
 
 bsp_t *const bsp = &brd_esp01_dimmer;
+
+static esp_err_t init_dimmer(void)
+{
+    static rgbw_ledc_t dimmer;
+    esp_err_t err = rgbw_ledc_dimmer_init(&dimmer, GPIO_NUM_3, 1000);
+    if (err != ESP_OK)
+        return err;
+    ledc_channel = dimmer_channel_create(&dimmer.light);
+    return ledc_channel ? ESP_OK : ESP_ERR_NO_MEM;
+}
 
 esp_err_t board_early_init(void)
 {
@@ -170,7 +181,7 @@ static void pulse_task(void *arg)
         bits = device_get_event_bits();
         if (bits & DEVICE_CONFIG_EVENT_BIT) {
             rgbw->brightness = rgbw->brightness ? 0 : 100;
-            ledc_dimmer_set_brightness(ledc_channel, &new_value);
+            dimmer_set_brightness(ledc_channel, &new_value);
         }
         vTaskDelay(pdMS_TO_TICKS(1500));
     }
@@ -184,7 +195,7 @@ static void dimmer_identify_task(void *arg)
 
     (void)arg;
 
-    if (ledc_dimmer_get_brightness(ledc_channel, &brightness) != ESP_OK) {
+    if (dimmer_get_brightness(ledc_channel, &brightness) != ESP_OK) {
         ESP_LOGE(TAG, "failed to get dimmer brightness for identify");
         vTaskDelete(NULL);
         return;
@@ -192,14 +203,14 @@ static void dimmer_identify_task(void *arg)
 
     for (int i = 0; i < 2; i++) {
         rgbw->brightness = 100;
-        if (ledc_dimmer_set_brightness(ledc_channel, &new_value) != SUPLA_RESULT_TRUE) {
+        if (dimmer_set_brightness(ledc_channel, &new_value) != SUPLA_RESULT_TRUE) {
             ESP_LOGE(TAG, "failed to turn on dimmer for identify");
             break;
         }
         vTaskDelay(pdMS_TO_TICKS(1000));
 
         rgbw->brightness = 0;
-        if (ledc_dimmer_set_brightness(ledc_channel, &new_value) != SUPLA_RESULT_TRUE) {
+        if (dimmer_set_brightness(ledc_channel, &new_value) != SUPLA_RESULT_TRUE) {
             ESP_LOGE(TAG, "failed to turn off dimmer for identify");
             break;
         }
@@ -207,7 +218,7 @@ static void dimmer_identify_task(void *arg)
     }
 
     rgbw->brightness = brightness;
-    if (ledc_dimmer_set_brightness(ledc_channel, &new_value) != SUPLA_RESULT_TRUE) {
+    if (dimmer_set_brightness(ledc_channel, &new_value) != SUPLA_RESULT_TRUE) {
         ESP_LOGE(TAG, "failed to restore dimmer brightness after identify");
     }
     vTaskDelete(NULL);
@@ -225,14 +236,15 @@ static int dimmer_on_identify_callback(supla_dev_t *dev)
 }
 
 #if defined CONFIG_BSP_ESP01_DIMMER_v1_0
-static void detect_cb(gpio_num_t pin_num, input_event_t event, void *arg)
+static void detect_cb(uint8_t pin_num, input_event_t event, void *arg)
 {
     const char *events[] = { [INPUT_EVENT_INIT] = "INPUT_EVENT_INIT",
-                             [INPUT_EVENT_CLICKx1] = "INPUT_EVENT_CLICKx1",
-                             [INPUT_EVENT_CLICKx2] = "INPUT_EVENT_CLICKx2",
-                             [INPUT_EVENT_CLICKx3] = "INPUT_EVENT_CLICKx3",
-                             [INPUT_EVENT_CLICKx4] = "INPUT_EVENT_CLICKx4",
-                             [INPUT_EVENT_CLICKx5] = "INPUT_EVENT_CLICKx5",
+                             [INPUT_EVENT_CLICK1] = "INPUT_EVENT_CLICK1",
+                             [INPUT_EVENT_CLICK2] = "INPUT_EVENT_CLICK2",
+                             [INPUT_EVENT_CLICK3] = "INPUT_EVENT_CLICK3",
+                             [INPUT_EVENT_CLICK4] = "INPUT_EVENT_CLICK4",
+                             [INPUT_EVENT_CLICK5] = "INPUT_EVENT_CLICK5",
+                             [INPUT_EVENT_HOLD] = "INPUT_EVENT_HOLD",
                              [INPUT_EVENT_DONE] = "INPUT_EVENT_DONE" };
 
     TSD_SuplaChannelNewValue new_value = {};
@@ -262,21 +274,21 @@ static void detect_cb(gpio_num_t pin_num, input_event_t event, void *arg)
             } else {
                 rgbw->brightness = 100;
             }
-            ledc_dimmer_set_brightness(ledc_channel, &new_value);
+            dimmer_set_brightness(ledc_channel, &new_value);
         }
         break;
-    case INPUT_EVENT_CLICKx3:
+    case INPUT_EVENT_CLICK3:
         if (!(bits & DEVICE_CONFIG_EVENT_BIT))
             device_init_config();
         else
             device_exit_config();
         break;
     case INPUT_EVENT_DONE:
-        ledc_dimmer_get_brightness(ledc_channel, &brightness);
+        dimmer_get_brightness(ledc_channel, &brightness);
         if (brightness) {
             new_value.DurationMS = off_delay_set ? 1000 * off_delay_set->num.val : 5000;
             rgbw->brightness = brightness;
-            ledc_dimmer_set_brightness(ledc_channel, &new_value);
+            dimmer_set_brightness(ledc_channel, &new_value);
         }
         break;
     default:
@@ -286,30 +298,32 @@ static void detect_cb(gpio_num_t pin_num, input_event_t event, void *arg)
 
 esp_err_t board_supla_init(supla_dev_t *dev)
 {
-    struct ledc_channel_config ledc_channel_conf = {
-        .gpio = GPIO_NUM_3,
-        .ledc_channel = LEDC_CHANNEL_0,
-        .fade_time = 1000 //
-    };
-    ledc_channel = ledc_dimmer_channel_create(&ledc_channel_conf);
+    static input_gpio_t in1, in2;
+    ESP_ERROR_CHECK(init_dimmer());
+    ESP_ERROR_CHECK(input_gpio_init(&in1, GPIO_NUM_0, GPIO_PULLUP_ONLY));
+    ESP_ERROR_CHECK(input_gpio_init(&in2, GPIO_NUM_2, GPIO_PULLUP_ONLY));
 
     struct generic_input_config in1_conf = {
-        .gpio = GPIO_NUM_0,
+        .input = &in1.input,
+        .id = GPIO_NUM_0,
         .action_trigger_caps = SUPLA_ACTION_CAP_TURN_ON | SUPLA_ACTION_CAP_TURN_OFF,
         .related_channel = &ledc_channel,
-        .on_detect_cb = detect_cb,
+        .on_event_cb = detect_cb,
         .arg = ledc_channel //
     };
     struct generic_input_config in2_conf = {
-        .gpio = GPIO_NUM_2,
+        .input = &in2.input,
+        .id = GPIO_NUM_2,
         .action_trigger_caps = SUPLA_ACTION_CAP_TURN_ON | SUPLA_ACTION_CAP_TURN_OFF,
         .related_channel = &ledc_channel,
-        .on_detect_cb = detect_cb,
+        .on_event_cb = detect_cb,
         .arg = ledc_channel //
     };
 
     input1_channel = supla_generic_input_create(&in1_conf);
     input2_channel = supla_generic_input_create(&in2_conf);
+    if (!input1_channel || !input2_channel)
+        return ESP_FAIL;
 
     supla_dev_set_name(dev, bsp->id);
     if (supla_dev_set_identify_callback(dev, dimmer_on_identify_callback) != SUPLA_RESULT_TRUE) {
@@ -329,40 +343,28 @@ esp_err_t board_supla_init(supla_dev_t *dev)
 
 #if defined CONFIG_BSP_ESP01_DIMMER_v1_1 || defined CONFIG_BSP_ESP01_DIMMER_v1_2
 
-static esp_err_t exp_setup_callback(i2c_dev_t *i2c_expander, uint8_t pin)
-{
-    ESP_LOGI(TAG, "input %d init", pin);
-    pca9557_set_mode(i2c_expander, pin, PCA9557_MODE_INPUT);
-    return ESP_OK;
-}
-
-static esp_err_t exp_read_callback(i2c_dev_t *i2c_expander, uint8_t pin, uint32_t *val)
-{
-    return pca9557_get_level(i2c_expander, pin, val);
-}
-
-static void config_btn_calback(gpio_num_t pin_num, exp_input_event_t event, void *arg)
+static void config_btn_calback(uint8_t pin_num, input_event_t event, void *arg)
 {
     TSD_SuplaChannelNewValue new_value = {};
     TRGBW_Value             *rgbw = (TRGBW_Value *)&new_value.value;
     EventBits_t              bits = device_get_event_bits();
     uint8_t                  brightness;
 
-    ledc_dimmer_get_brightness(ledc_channel, &brightness);
+    dimmer_get_brightness(ledc_channel, &brightness);
     switch (event) {
-    case EXP_INPUT_EVENT_INIT:
+    case INPUT_EVENT_INIT:
         if (!(bits & DEVICE_CONFIG_EVENT_BIT)) {
             rgbw->brightness = brightness < 25  ? 25 :
                                brightness < 50  ? 50 :
                                brightness < 75  ? 75 :
                                brightness < 100 ? 100 :
                                                   0;
-            ledc_dimmer_set_brightness(ledc_channel, &new_value);
+            dimmer_set_brightness(ledc_channel, &new_value);
         }
         break;
-    case EXP_INPUT_EVENT_DONE:
+    case INPUT_EVENT_DONE:
         break;
-    case EXP_INPUT_EVENT_HOLD:
+    case INPUT_EVENT_HOLD:
         if (!(bits & DEVICE_CONFIG_EVENT_BIT))
             device_init_config();
         else
@@ -373,7 +375,7 @@ static void config_btn_calback(gpio_num_t pin_num, exp_input_event_t event, void
     }
 }
 
-static void input_calback(gpio_num_t pin_num, exp_input_event_t event, void *arg)
+static void input_calback(uint8_t pin_num, input_event_t event, void *arg)
 {
     TSD_SuplaChannelNewValue new_value = {};
     TRGBW_Value             *rgbw = (TRGBW_Value *)&new_value.value;
@@ -391,7 +393,7 @@ static void input_calback(gpio_num_t pin_num, exp_input_event_t event, void *arg
         return;
 
     switch (event) {
-    case EXP_INPUT_EVENT_INIT:
+    case INPUT_EVENT_INIT:
         ESP_LOGI(TAG, "input %d init", pin_num);
         if (pause_is_active()) {
             ESP_LOGW(TAG, "pause active");
@@ -404,15 +406,15 @@ static void input_calback(gpio_num_t pin_num, exp_input_event_t event, void *arg
         } else {
             rgbw->brightness = 100;
         }
-        ledc_dimmer_set_brightness(ledc_channel, &new_value);
+        dimmer_set_brightness(ledc_channel, &new_value);
         break;
-    case EXP_INPUT_EVENT_DONE:
+    case INPUT_EVENT_DONE:
         ESP_LOGI(TAG, "input %d done", pin_num);
-        ledc_dimmer_get_brightness(ledc_channel, &brightness);
+        dimmer_get_brightness(ledc_channel, &brightness);
         if (brightness) {
             new_value.DurationMS = off_delay_set ? 1000 * off_delay_set->num.val : 5000;
             rgbw->brightness = brightness;
-            ledc_dimmer_set_brightness(ledc_channel, &new_value);
+            dimmer_set_brightness(ledc_channel, &new_value);
         }
         break;
     default:
@@ -425,55 +427,50 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     setting_t *active_lvl_set = NULL;
 
     ESP_ERROR_CHECK(i2cdev_init());
-    ESP_ERROR_CHECK(
-        pca9557_init_desc(&pca9536, PCA9536_I2C_ADDR, I2C_NUM_0, GPIO_NUM_0, GPIO_NUM_2));
+    ESP_ERROR_CHECK(input_pca9536_init(&pca9536, I2C_NUM_0, GPIO_NUM_0, GPIO_NUM_2));
 
-    struct ledc_channel_config ledc_channel_conf = {
-        .gpio = GPIO_NUM_3,
-        .ledc_channel = LEDC_CHANNEL_0,
-        .fade_time = 1000 //
-    };
-    ledc_channel = ledc_dimmer_channel_create(&ledc_channel_conf);
+    static input_pca9557_t inputs[3];
+    for (uint8_t i = 0; i < 3; i++)
+        ESP_ERROR_CHECK(input_pca9557_init(&inputs[i], &pca9536, i));
+    ESP_ERROR_CHECK(init_dimmer());
 
-    struct exp_input_config cfg_input_conf = {
-        .i2c_expander = &pca9536,
-        .exp_setup_callback = exp_setup_callback,
-        .exp_read_callback = exp_read_callback,
-        .pin_num = GPIO_NUM_0,
+    struct generic_input_config cfg_input_conf = {
+        .input = &inputs[0].input,
+        .id = 0,
         .active_level = ACTIVE_LOW,
-        .event_callback = config_btn_calback,
+        .on_event_cb = config_btn_calback,
         .action_trigger_caps = SUPLA_ACTION_CAP_TURN_ON,
     };
 
     active_lvl_set = settings_pack_find(bsp->settings_pack, IN1_SETTINGS_GR, "ACTIVE_LVL");
-    struct exp_input_config input1_conf = {
-        .i2c_expander = &pca9536,
-        .exp_setup_callback = exp_setup_callback,
-        .exp_read_callback = exp_read_callback,
-        .pin_num = GPIO_NUM_1,
+    struct generic_input_config input1_conf = {
+        .input = &inputs[1].input,
+        .id = 1,
         .active_level = active_lvl_set ? active_lvl_set->oneof.val : ACTIVE_HIGH,
         .filter_samples = 10,
-        .event_callback = input_calback,
+        .on_event_cb = input_calback,
         .action_trigger_caps = SUPLA_ACTION_CAP_TURN_ON,
         .related_channel = &ledc_channel //
     };
 
     active_lvl_set = settings_pack_find(bsp->settings_pack, IN2_SETTINGS_GR, "ACTIVE_LVL");
-    struct exp_input_config input2_conf = {
-        .i2c_expander = &pca9536,
-        .exp_setup_callback = exp_setup_callback,
-        .exp_read_callback = exp_read_callback,
-        .pin_num = GPIO_NUM_2,
+    struct generic_input_config input2_conf = {
+        .input = &inputs[2].input,
+        .id = 2,
         .active_level = active_lvl_set ? active_lvl_set->oneof.val : ACTIVE_HIGH,
         .filter_samples = 10,
-        .event_callback = input_calback,
+        .on_event_cb = input_calback,
         .action_trigger_caps = SUPLA_ACTION_CAP_TURN_ON,
         .related_channel = &ledc_channel //
     };
 
-    input0_channel = supla_exp_input_create(&cfg_input_conf);
-    input1_channel = supla_exp_input_create(&input1_conf);
-    input2_channel = supla_exp_input_create(&input2_conf);
+    input0_channel = supla_switch_input_create(&cfg_input_conf);
+    input1_channel = supla_switch_input_create(&input1_conf);
+    input2_channel = supla_switch_input_create(&input2_conf);
+    if (!input0_channel || !input1_channel || !input2_channel) {
+        ESP_LOGE(TAG, "failed to create expander inputs");
+        return ESP_FAIL;
+    }
 
     if (supla_dev_set_identify_callback(dev, dimmer_on_identify_callback) != SUPLA_RESULT_TRUE) {
         ESP_LOGE(TAG, "failed to set identify callback");
@@ -494,7 +491,7 @@ esp_err_t board_on_config_mode_init(void)
 {
     TSD_SuplaChannelNewValue new_value = {};
 
-    ledc_dimmer_set_brightness(ledc_channel, &new_value);
+    dimmer_set_brightness(ledc_channel, &new_value);
     return ESP_OK;
 }
 
@@ -502,6 +499,6 @@ esp_err_t board_on_config_mode_exit(void)
 {
     TSD_SuplaChannelNewValue new_value = {};
 
-    ledc_dimmer_set_brightness(ledc_channel, &new_value);
+    dimmer_set_brightness(ledc_channel, &new_value);
     return ESP_OK;
 }

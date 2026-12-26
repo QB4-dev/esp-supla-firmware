@@ -9,11 +9,37 @@
 
 #### Clone this repo with submodules:
 `git clone --recursive https://github.com/QB4-dev/esp-supla-firmware`
-#### To compile firmware for selected board go to `boards` directory and run:
 
-`make` for ESP8266-based boards with and ESP8266_RTOS SDK 
+For an existing checkout, run `git submodule update --init --recursive` and
+start with a fresh board build directory after migrating from the monolithic
+driver library.
 
-`idf.py build` for ESP32-based boards with  and ESP-IDF SDK 
+From the selected board directory, run `make` with ESP8266 RTOS SDK or
+`idf.py build` with ESP-IDF for ESP32.
+
+### Hardware drivers
+
+The [esp-idf-lib](https://github.com/esp-idf-lib) drivers are individual
+submodules under `components`. Use the pinned commits rather than tracking
+upstream branches: both `component.mk` (ESP8266 RTOS SDK) and `CMakeLists.txt`
+(ESP-IDF) are required. The I2C driver is pinned before the I2C master API
+migration. Check both SDKs before advancing driver pins.
+
+Each chip driver lives inside its adapter component, for example
+`components/thermometer-dht/dht`. The adapter compiles the nested source
+privately. Only shared I2C, helper and board button dependencies remain
+standalone. Boards own backend storage and initialize the I2C bus once.
+
+SUPLA channels take logical devices from `basic`, not bus handles or pin maps:
+
+- `input_t` represents one digital signal. `input-gpio` and `input-pca9557`
+  can drive the same click, switch or binary sensor channel. Bind one instance
+  per pin, sharing the expander descriptor between its inputs.
+- `rgbw_t` represents one fixture or dimmer. `rgbw-pca9632` handles output
+  routing for one RGBW/CCT fixture or four independent dimmers. `rgbw-ledc`
+  uses native fades; select software fading for devices without native fades.
+- `thermometer_t` is shared by the DHT and DS3231 adapters. The board still
+  controls RTC initialization and time synchronization.
 
 ## Device setup
 

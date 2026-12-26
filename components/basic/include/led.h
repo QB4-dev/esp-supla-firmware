@@ -12,6 +12,10 @@ extern "C" {
 
 typedef struct led *led_t;
 
+typedef struct {
+    uint8_t r, g, b;
+} led_rgb_t;
+
 struct led_config {
     gpio_num_t gpio; /**< GPIO used to drive the LED output. */
     bool       inv_logic; /**< Invert LED logic level (true: active low, false: active high). */

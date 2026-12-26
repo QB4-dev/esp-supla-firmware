@@ -11,7 +11,8 @@
 
 #include <board.h>
 #include <button.h>
-#include <pca9632-rgbw-channel.h>
+#include <rgbw-pca9632.h>
+#include <rgbw-channel.h>
 
 #ifdef CONFIG_BSP_ESP01_RGBW_v1_0
 
@@ -91,6 +92,7 @@ static bsp_t brd_esp01_rgbw = { .id = "ESP-01_RGBW",
 bsp_t *const bsp = &brd_esp01_rgbw;
 
 static i2c_dev_t        pca9632;
+static rgbw_pca9632_t   lights[4];
 static supla_channel_t *rgbw_channel;
 static supla_channel_t *dimmer_channels[4];
 
@@ -119,13 +121,13 @@ static void button_cb(button_t *btn, button_state_t state)
             rgbw->B = manual_color ? manual_color->color.val.b : 0xFF;
             rgbw->whiteTemperature = manual_cct->num.val;
 
-            pca9632_channel_set_value(rgbw_channel, &new_value);
+            rgbw_channel_set_value(rgbw_channel, &new_value);
             break;
         case OUT_MODE_4xDIMMER:
             brightness_step++;
             rgbw->brightness = brightness_steps[brightness_step % sizeof(brightness_steps)];
-            for (int led = LED0; led <= LED3; led++)
-                pca9632_channel_set_value(dimmer_channels[led], &new_value);
+            for (int led = 0; led < 4; led++)
+                rgbw_channel_set_value(dimmer_channels[led], &new_value);
             break;
         default:
             break;
@@ -152,11 +154,7 @@ esp_err_t board_early_init(void)
     button_init(&btn);
 
     ESP_ERROR_CHECK(i2cdev_init());
-    ESP_ERROR_CHECK(
-        pca9632_init_desc(&pca9632, PCA9632_I2C_ADDR, I2C_NUM_0, GPIO_NUM_2, GPIO_NUM_3));
-
-    ESP_ERROR_CHECK(pca9632_init(&pca9632));
-    ESP_ERROR_CHECK(pca9632_set_output_params(&pca9632, true, OUTDRV_TOTEM_POLE));
+    ESP_ERROR_CHECK(rgbw_pca9632_device_init(&pca9632, I2C_NUM_0, GPIO_NUM_2, GPIO_NUM_3));
     return ESP_OK;
 }
 
@@ -184,11 +182,11 @@ static void pulse_task(void *arg)
 
             switch (output_mode->oneof.val) {
             case OUT_MODE_RGBW_CCT:
-                pca9632_channel_set_value(rgbw_channel, &new_value);
+                rgbw_channel_set_value(rgbw_channel, &new_value);
                 break;
             case OUT_MODE_4xDIMMER:
-                for (int led = LED0; led <= LED3; led++)
-                    pca9632_channel_set_value(dimmer_channels[led], &new_value);
+                for (int led = 0; led < 4; led++)
+                    rgbw_channel_set_value(dimmer_channels[led], &new_value);
                 break;
             default:
                 break;
@@ -222,7 +220,7 @@ static void rgbw_identify_task(void *arg)
         channels[channel_count++] = rgbw_channel;
         break;
     case OUT_MODE_4xDIMMER:
-        for (int led = LED0; led <= LED3; led++)
+        for (int led = 0; led < 4; led++)
             channels[channel_count++] = dimmer_channels[led];
         break;
     default:
@@ -249,7 +247,7 @@ static void rgbw_identify_task(void *arg)
 
     for (int i = 0; i < 2; i++) {
         for (int channel = 0; channel < channel_count; channel++) {
-            if (pca9632_channel_set_value(channels[channel], &new_value) != SUPLA_RESULT_TRUE) {
+            if (rgbw_channel_set_value(channels[channel], &new_value) != SUPLA_RESULT_TRUE) {
                 ESP_LOGE(TAG, "failed to turn on channel for identify");
                 goto restore_values;
             }
@@ -257,7 +255,7 @@ static void rgbw_identify_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(1000));
 
         for (int channel = 0; channel < channel_count; channel++) {
-            if (pca9632_channel_set_value(channels[channel], &off_value) != SUPLA_RESULT_TRUE) {
+            if (rgbw_channel_set_value(channels[channel], &off_value) != SUPLA_RESULT_TRUE) {
                 ESP_LOGE(TAG, "failed to turn off channel for identify");
                 goto restore_values;
             }
@@ -268,7 +266,7 @@ static void rgbw_identify_task(void *arg)
 restore_values:
     for (int i = 0; i < channel_count; i++) {
         *rgbw = saved_values[i];
-        if (pca9632_channel_set_value(channels[i], &new_value) != SUPLA_RESULT_TRUE)
+        if (rgbw_channel_set_value(channels[i], &new_value) != SUPLA_RESULT_TRUE)
             ESP_LOGE(TAG, "failed to restore channel value after identify");
     }
     vTaskDelete(NULL);
@@ -298,24 +296,44 @@ esp_err_t board_supla_init(supla_dev_t *dev)
 
     switch (output_mode->oneof.val) {
     case OUT_MODE_RGBW_CCT: {
-        struct pca9632_rgbw_channel_config rgbw_channel_conf = {
-            .pca9632 = &pca9632,                                        //set chip
-            .rgbw_map = rgbw_map ? rgbw_map->oneof.val : RGBW_MAP_GBRW, //set default pwm order
-            .cct_map = cct_map ? cct_map->oneof.val : CCT_MAP_CCWW,     //set default pwm order
+        ESP_ERROR_CHECK(rgbw_pca9632_init(&lights[0], &pca9632,
+                                          rgbw_map ? rgbw_map->oneof.val : RGBW_MAP_GBRW,
+                                          cct_map ? cct_map->oneof.val : CCT_MAP_CCWW));
+        struct rgbw_channel_config rgbw_channel_conf = {
+            .light = &lights[0].light,
+            .supported_functions = SUPLA_RGBW_BIT_FUNC_DIMMER | SUPLA_RGBW_BIT_FUNC_RGB_LIGHTING |
+                                   SUPLA_RGBW_BIT_FUNC_DIMMER_AND_RGB_LIGHTING |
+                                   SUPLA_RGBW_BIT_FUNC_DIMMER_CCT,
+            .default_function = SUPLA_CHANNELFNC_DIMMERANDRGBLIGHTING,
+            .software_fade = true,
+            .rgbw_commands = true,
         };
 
-        rgbw_channel = pca9632_rgbw_channel_create(&rgbw_channel_conf);
+        rgbw_channel = rgbw_channel_create(&rgbw_channel_conf);
+        if (!rgbw_channel) {
+            ESP_LOGE(TAG, "failed to create RGBW channel");
+            return ESP_FAIL;
+        }
         supla_dev_add_channel(dev, rgbw_channel);
         ESP_LOGI(TAG, "RGBW/CCT channel created");
     } break;
     case OUT_MODE_4xDIMMER: {
-        struct pca9632_dimmer_channel_config dimmer_channel_conf = {
-            .pca9632 = &pca9632, //set chip
+        static const char *const captions[] = { "LED0", "LED1", "LED2", "LED3" };
+        struct rgbw_channel_config dimmer_channel_conf = {
+            .supported_functions = SUPLA_RGBW_BIT_FUNC_DIMMER,
+            .default_function = SUPLA_CHANNELFNC_DIMMER,
+            .software_fade = true,
         };
 
-        for (int led = LED0; led <= LED3; led++) {
-            dimmer_channel_conf.pwm_output = led;
-            dimmer_channels[led] = pca9632_dimmer_channel_create(&dimmer_channel_conf);
+        for (int led = 0; led < 4; led++) {
+            ESP_ERROR_CHECK(rgbw_pca9632_dimmer_init(&lights[led], &pca9632, led));
+            dimmer_channel_conf.light = &lights[led].light;
+            dimmer_channel_conf.caption = captions[led];
+            dimmer_channels[led] = rgbw_channel_create(&dimmer_channel_conf);
+            if (!dimmer_channels[led]) {
+                ESP_LOGE(TAG, "failed to create dimmer %d", led);
+                return ESP_FAIL;
+            }
             supla_dev_add_channel(dev, dimmer_channels[led]);
         }
         ESP_LOGI(TAG, "4xDIMMER channel created");
@@ -337,14 +355,14 @@ esp_err_t board_supla_init(supla_dev_t *dev)
 esp_err_t board_on_config_mode_init(void)
 {
     TSD_SuplaChannelNewValue new_value = {};
-    pca9632_channel_set_value(rgbw_channel, &new_value);
+    rgbw_channel_set_value(rgbw_channel, &new_value);
     return ESP_OK;
 }
 
 esp_err_t board_on_config_mode_exit(void)
 {
     TSD_SuplaChannelNewValue new_value = {};
-    pca9632_channel_set_value(rgbw_channel, &new_value);
+    rgbw_channel_set_value(rgbw_channel, &new_value);
     return ESP_OK;
 }
 
