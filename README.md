@@ -38,8 +38,23 @@ SUPLA channels take logical devices from `basic`, not bus handles or pin maps:
 - `rgbw_t` represents one fixture or dimmer. `rgbw-pca9632` handles output
   routing for one RGBW/CCT fixture or four independent dimmers. `rgbw-ledc`
   uses native fades; select software fading for devices without native fades.
+- `cct_t` represents a tunable white light. `cct_set` takes brightness and
+  temperature in percent (0 = warm, 100 = cold). Pass the same object to
+  `cct_channel_create` for a SUPLA dimmer with CCT enabled by default.
+  `cct_ledc_init` in `rgbw-ledc` takes warm and cold pins in that order and
+  splits brightness across LEDC channels 0 and 1 (timer 0). No RGB pins are
+  required. The ESP32-only `cct-lampsmart-ble` adapter owns its nested BLE
+  driver and optional relay sequencing. It preserves LampSmart's normalized
+  mix: at full brightness and 50% temperature both whites reach full output,
+  whereas each PWM output reaches half duty. Existing ESP32 configurations
+  must enable Bluedroid BLE 4.2 advertising (`CONFIG_BT_BLE_42_ADV_EN`).
 - `thermometer_t` is shared by the DHT and DS3231 adapters. The board still
   controls RTC initialization and time synchronization.
+- `rollershutter_t` drives one `rs-channel`. `rollershutter-relay` interlocks
+  two relays; the channel estimates position from configured travel times.
+  `rollershutter-mp46` sends targets to the MCU and reports actual position
+  without a travel timer. Both use 0% open and 100% closed. The board owns
+  the drive and handles MP46 settings and configuration requests.
 
 ## Device setup
 

@@ -8,7 +8,7 @@
 
 #include <stdbool.h>
 #include <libsupla/channel.h>
-#include <rgbw.h>
+#include <cct.h>
 
 struct rgbw_channel_config {
     const rgbw_t *light; /**< Caller-owned, must outlive the channel. */
@@ -20,4 +20,5 @@ struct rgbw_channel_config {
 };
 
 supla_channel_t *rgbw_channel_create(const struct rgbw_channel_config *config);
+supla_channel_t *cct_channel_create(const cct_t *cct);
 int              rgbw_channel_set_value(supla_channel_t *ch, TSD_SuplaChannelNewValue *new_value);

@@ -9,7 +9,9 @@
 #include <led.h>
 #include <generic-input.h>
 #include <input-gpio.h>
-#include <lampsmart-ble-channel.h>
+#include <cct-lampsmart-ble.h>
+#include <rgbw-channel.h>
+#include <relay-gpio.h>
 #ifdef CONFIG_BSP_SONOFF_MINI_R4
 
 #define LED_SETTINGS_GR "LED"
@@ -18,10 +20,10 @@
 static const char *TAG = "BSP";
 static const char *led_state_labels[] = { [0] = "ON", [1] = "OFF", NULL };
 
-static const char *protocol_labels[] = { [LAMPSMART_VARIANT_3] = "V3",
-                                         [LAMPSMART_VARIANT_2] = "V2",
-                                         [LAMPSMART_VARIANT_1A] = "V1A",
-                                         [LAMPSMART_VARIANT_1B] = "V1B",
+static const char *protocol_labels[] = { [CCT_LAMPSMART_V3] = "V3",
+                                         [CCT_LAMPSMART_V2] = "V2",
+                                         [CCT_LAMPSMART_V1A] = "V1A",
+                                         [CCT_LAMPSMART_V1B] = "V1B",
                                          NULL };
 
 static setting_t led_settings[] = {
@@ -57,31 +59,30 @@ static bsp_t brd_sonoff_mini_r4 = { .id = "SONOFF-MINI-R4-BLE",
 bsp_t *const bsp = &brd_sonoff_mini_r4;
 
 static supla_status_led_t *status_led;
-static led_t              status_indicator_led;
+static led_t               status_indicator_led;
 static supla_channel_t    *sw_channel;
 static supla_channel_t    *ble_channel;
+static cct_lampsmart_t     lamp;
 
 static esp_err_t settings_handler(const settings_group_t *settings, void *arg)
 {
-    lampsmart_variant_t variant;
-    uint32_t            group_id;
-
-    supla_channel_t *ch = arg;
+    cct_lampsmart_variant_t variant;
+    uint32_t                group_id;
 
     setting_t *proto_set = settings_pack_find(bsp->settings_pack, BLE_SETTINGS_GR, "PROTO");
     setting_t *group_set = settings_pack_find(bsp->settings_pack, BLE_SETTINGS_GR, "GROUP_ID");
 
-    variant = proto_set ? proto_set->oneof.val : LAMPSMART_VARIANT_3;
+    variant = proto_set ? proto_set->oneof.val : CCT_LAMPSMART_V3;
     group_id = group_set ? group_set->num.val : 0x1234;
 
-    lamp_ble_channel_set_protocol(ch, variant);
-    lamp_ble_channel_set_group_id(ch, group_id);
+    esp_err_t err = cct_lampsmart_configure(arg, variant, group_id);
+    if (err != ESP_OK)
+        return err;
 
     ESP_LOGI(TAG, "Settings updated: pairing protocol=%s group_id=0x%08" PRIX32,
              protocol_labels[variant], group_id);
 
-    lamp_ble_channel_pair(ble_channel);
-    return ESP_OK;
+    return cct_lampsmart_pair(arg);
 }
 
 static void button_cb(button_t *btn, button_state_t state)
@@ -117,17 +118,22 @@ static void switch_cb(uint8_t pin_num, input_event_t event, void *arg)
 
     ESP_LOGI(TAG, "input event GPIO %d: %s", pin_num, events[event]);
     switch (event) {
-    case INPUT_EVENT_CLICK1:
+    case INPUT_EVENT_CLICK1: {
         TRGBW_Value value_now;
-        lamp_ble_channel_get_value(ble_channel, &value_now);
+        if (supla_channel_get_value(arg, &value_now, sizeof(value_now)) != SUPLA_RESULT_TRUE) {
+            ESP_LOGE(TAG, "Failed to read light value");
+            break;
+        }
         if (value_now.brightness > 0) {
             rgbw->brightness = 0;
         } else {
             rgbw->brightness = 100;
             rgbw->whiteTemperature = 0;
         }
-        lamp_ble_channel_set_value(ble_channel, &new_value);
+        if (rgbw_channel_set_value(arg, &new_value) != SUPLA_RESULT_TRUE)
+            ESP_LOGE(TAG, "Failed to toggle light");
         break;
+    }
     case INPUT_EVENT_HOLD:
         break;
     default:
@@ -145,7 +151,7 @@ esp_err_t board_supla_init(supla_dev_t *dev)
 {
     setting_t *led_setting = settings_pack_find(bsp->settings_pack, LED_SETTINGS_GR, "ONLINE");
     const struct led_config gpio_led_conf = { .gpio = GPIO_NUM_19, .inv_logic = false };
-    esp_err_t err = led_init(&status_indicator_led, &gpio_led_conf);
+    esp_err_t               err = led_init(&status_indicator_led, &gpio_led_conf);
     if (err != ESP_OK)
         return err;
 
@@ -170,16 +176,20 @@ esp_err_t board_supla_init(supla_dev_t *dev)
         return ESP_FAIL;
     }
 
-    struct lamp_ble_channel_config ble_channel_conf = {
-        .lamp_config = { .variant = proto_set ? proto_set->oneof.val : LAMPSMART_VARIANT_3,
-                         .group_id = group_set ? group_set->num.val : 0x1234,
-                         .reversed_channels = false,
-                         .min_brightness = 1,
-                         .tx_duration_ms = 800U },
-        .relay_gpio = GPIO_NUM_26 //
-    };
-
-    ble_channel = lamp_ble_channel_create(&ble_channel_conf);
+    static relay_t             power;
+    static relay_gpio_config_t power_config = { .gpio_num = GPIO_NUM_26, .active_high = true };
+    err = relay_gpio_init(&power, &power_config);
+    if (err != ESP_OK)
+        return err;
+    err = cct_lampsmart_init(&lamp, proto_set ? proto_set->oneof.val : CCT_LAMPSMART_V3,
+                             group_set ? group_set->num.val : 0x1234, &power);
+    if (err != ESP_OK)
+        return err;
+    ble_channel = cct_channel_create(&lamp.cct);
+    if (!ble_channel) {
+        cct_lampsmart_deinit(&lamp);
+        return ESP_FAIL;
+    }
 
     static input_gpio_t switch_input;
     ESP_ERROR_CHECK(input_gpio_init(&switch_input, GPIO_NUM_27, GPIO_PULLUP_ONLY));
@@ -200,10 +210,10 @@ esp_err_t board_supla_init(supla_dev_t *dev)
         return ESP_FAIL;
     }
 
-    supla_dev_add_channel(dev, ble_channel);
-    supla_dev_add_channel(dev, sw_channel);
-    settings_handler_register(settings_handler, ble_channel);
-    return ESP_OK;
+    if (supla_dev_add_channel(dev, ble_channel) != SUPLA_RESULT_TRUE ||
+        supla_dev_add_channel(dev, sw_channel) != SUPLA_RESULT_TRUE)
+        return ESP_FAIL;
+    return settings_handler_register(settings_handler, &lamp);
 }
 
 esp_err_t board_on_config_mode_init(void)

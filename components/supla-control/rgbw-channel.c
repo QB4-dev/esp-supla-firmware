@@ -142,6 +142,18 @@ int rgbw_channel_set_value(supla_channel_t *ch, TSD_SuplaChannelNewValue *new_va
     return supla_channel_set_rgbw_value(ch, rgbw);
 }
 
+supla_channel_t *cct_channel_create(const cct_t *cct)
+{
+    if (!cct)
+        return NULL;
+    const struct rgbw_channel_config config = {
+        .light = &cct->light,
+        .supported_functions = SUPLA_RGBW_BIT_FUNC_DIMMER | SUPLA_RGBW_BIT_FUNC_DIMMER_CCT,
+        .default_function = SUPLA_CHANNELFNC_DIMMER_CCT,
+    };
+    return rgbw_channel_create(&config);
+}
+
 supla_channel_t *rgbw_channel_create(const struct rgbw_channel_config *config)
 {
     if (!config || !config->light || !config->light->backend)
