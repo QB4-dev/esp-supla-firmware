@@ -153,6 +153,7 @@ jobs:
       shell: bash
       run: |
         mkdir -p release-assets
+        mkdir -p update
 
         for artifact_dir in dist/*/; do
           board="${artifact_dir#dist/}"
@@ -160,10 +161,26 @@ jobs:
 
           echo "Packaging ${board}..."
           (cd dist && zip -qr "../release-assets/${board}.zip" "$board")
+
+          mapfile -d '' -t app_images < <(
+            find "$artifact_dir" -maxdepth 1 -type f -name '*.bin' \
+              ! -name 'bootloader.bin' \
+              ! -name 'partition-table.bin' \
+              ! -name 'ota_data_initial.bin' \
+              -print0
+          )
+          if [[ ${#app_images[@]} -ne 1 ]]; then
+            echo "::error::Expected one app firmware image for ${board}, found ${#app_images[@]}"
+            printf '%s\n' "${app_images[@]}"
+            exit 1
+          fi
+          cp "${app_images[0]}" "update/${board}.bin"
         done
 
         echo "Release assets:"
         ls -lh release-assets/
+        echo "Uncompressed app firmware images:"
+        ls -lh update/
 
     - name: Create GitHub Release and upload assets
       env:
@@ -172,6 +189,7 @@ jobs:
       run: |
         gh release create "$GITHUB_REF_NAME" \
           release-assets/*.zip \
+          update/*.bin \
           --title "$GITHUB_REF_NAME" \
           --generate-notes \
           --verify-tag
