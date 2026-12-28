@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 
-#ifndef MAIN_DEVICE_H_
-#define MAIN_DEVICE_H_
+#ifndef BSP_DEVICE_H_
+#define BSP_DEVICE_H_
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/event_groups.h>
@@ -49,4 +49,4 @@ EventBits_t device_get_event_bits(void);
 esp_err_t device_init_config(void);
 esp_err_t device_exit_config(void);
 
-#endif /* MAIN_DEVICE_H_ */
+#endif /* BSP_DEVICE_H_ */
