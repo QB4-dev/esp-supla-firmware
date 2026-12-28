@@ -1,0 +1,4 @@
+COMPONENT_SRCDIRS := . pca9557
+COMPONENT_PRIV_INCLUDEDIRS := pca9557
+COMPONENT_ADD_INCLUDEDIRS := include
+COMPONENT_DEPENDS += basic i2cdev esp_idf_lib_helpers log

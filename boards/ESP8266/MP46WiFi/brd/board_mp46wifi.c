@@ -11,7 +11,8 @@
 
 #include <board.h>
 #include <button.h>
-#include "rs-mp46-channel.h"
+#include <rs-channel.h>
+#include <rollershutter-mp46.h>
 
 #define MOTOR_SETTINGS_GR "MOTOR"
 
@@ -36,18 +37,22 @@ static bsp_t brd_nodemcu = { .id = "MP46WiFi", //
 
 bsp_t *const bsp = &brd_nodemcu;
 
-static supla_channel_t *rs_channel;
+static rollershutter_mp46_t drive;
+
+static void on_config_request(void *arg)
+{
+    supla_dev_enter_config_mode(arg);
+}
 
 static esp_err_t settings_handler(const settings_group_t *settings, void *arg)
 {
-    supla_channel_t *ch = arg;
-
     setting_t *inv = settings_pack_find(bsp->settings_pack, MOTOR_SETTINGS_GR, "INV");
     setting_t *pts = settings_pack_find(bsp->settings_pack, MOTOR_SETTINGS_GR, "PTS");
 
-    supla_mp46_rs_channel_set_direction(ch, inv ? inv->boolean.val : false);
-    supla_mp46_rs_channel_set_pull_to_start(ch, pts ? pts->boolean.val : true);
-    return ESP_OK;
+    esp_err_t err = rollershutter_mp46_set_direction(arg, inv ? inv->boolean.val : false);
+    if (err != ESP_OK)
+        return err;
+    return rollershutter_mp46_set_pull_to_start(arg, pts ? pts->boolean.val : true);
 }
 
 static void button_cb(button_t *btn, button_state_t state)
@@ -80,15 +85,27 @@ esp_err_t board_early_init(void)
 
 esp_err_t board_supla_init(supla_dev_t *dev)
 {
-    struct mp46_rs_channel_config rs_channel_conf = {
-        .uart = TUYA_MCU_CONFIG_DEFAULT(),
+    const tuya_mcu_uart_config_t uart = TUYA_MCU_CONFIG_DEFAULT();
+    const struct rs_channel_config rs_channel_conf = {
+        .shutter = &drive.shutter,
+        .default_function = SUPLA_CHANNELFNC_CURTAIN,
+        .supported_functions = SUPLA_BIT_FUNC_CURTAIN,
     };
 
     button_init(&btn);
-    rs_channel = supla_mp46_rs_channel_create(&rs_channel_conf);
-    supla_dev_add_channel(dev, rs_channel);
-
-    settings_handler_register(settings_handler, rs_channel);
+    esp_err_t err = rollershutter_mp46_init(&drive, &uart, on_config_request, dev);
+    if (err != ESP_OK)
+        return err;
+    supla_channel_t *rs_channel = supla_rs_channel_create(&rs_channel_conf);
+    if (!rs_channel || supla_dev_add_channel(dev, rs_channel) != SUPLA_RESULT_TRUE) {
+        if (rs_channel)
+            supla_rs_channel_delete(rs_channel);
+        err = rollershutter_mp46_deinit(&drive);
+        return err == ESP_OK ? ESP_FAIL : err;
+    }
+    err = settings_handler_register(settings_handler, &drive);
+    if (err != ESP_OK)
+        return err;
     ESP_LOGI(TAG, "board init completed OK");
     return ESP_OK;
 }

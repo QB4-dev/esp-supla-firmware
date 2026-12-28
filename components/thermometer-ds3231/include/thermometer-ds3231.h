@@ -2,7 +2,13 @@
 #define THERMOMETER_DS3231_H_
 
 #include "thermometer.h"
-#include <ds3231.h>
+#include <i2cdev.h>
+#include <time.h>
+
+/** Clock operations share the board's device descriptor with the thermometer. */
+esp_err_t rtc_ds3231_init(i2c_dev_t *device, i2c_port_t port, gpio_num_t sda, gpio_num_t scl);
+esp_err_t rtc_ds3231_get_time(i2c_dev_t *device, struct tm *time);
+esp_err_t rtc_ds3231_set_time(i2c_dev_t *device, struct tm *time);
 
 /**
  * @brief DS3231-backed thermometer with the latest temperature sample.

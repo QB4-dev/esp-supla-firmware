@@ -15,6 +15,7 @@
 #include <led.h>
 #include <binary-sensor.h>
 #include <rs-channel.h>
+#include <rollershutter-relay.h>
 #include <relay-gpio.h>
 
 #ifdef CONFIG_BSP_NODE_MCU
@@ -47,6 +48,7 @@ static supla_dev_t        *supla_dev;
 static supla_status_led_t *status_led;
 static led_t               status_indicator_led;
 static supla_channel_t    *rs_channel;
+static rollershutter_relay_t drive;
 static relay_t             rs_open_relay;
 static relay_t             rs_close_relay;
 static relay_gpio_config_t rs_open_relay_config = {
@@ -94,7 +96,7 @@ esp_err_t board_early_init(void)
         relay_deinit(&rs_open_relay);
         return rc;
     }
-    return ESP_OK;
+    return rollershutter_relay_init(&drive, &rs_open_relay, &rs_close_relay);
 }
 
 esp_err_t board_supla_init(supla_dev_t *dev)
@@ -110,8 +112,7 @@ esp_err_t board_supla_init(supla_dev_t *dev)
     };
 
     struct rs_channel_config rs_channel_conf = {
-        .relay_open = &rs_open_relay,
-        .relay_close = &rs_close_relay,
+        .shutter = &drive.shutter,
         .default_function = SUPLA_CHANNELFNC_CONTROLLINGTHEROLLERSHUTTER,
         .supported_functions = RS_CH_SUPPORTED_FUNC_BITS //
     };

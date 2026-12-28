@@ -1,4 +1,6 @@
 #
+
+COMPONENT_REQUIRES += esp_event esp_system nvs-settings esp-libsupla
 # Component Makefile
 #
 # This Makefile can be left empty. By default, it will take the sources in the 
