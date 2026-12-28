@@ -165,6 +165,7 @@ jobs:
           mapfile -d '' -t app_images < <(
             find "$artifact_dir" -maxdepth 1 -type f -name '*.bin' \
               ! -name 'bootloader.bin' \
+              ! -name 'partitions.bin' \
               ! -name 'partition-table.bin' \
               ! -name 'ota_data_initial.bin' \
               -print0
