@@ -10,6 +10,7 @@
 #include <esp_wifi.h>
 #include <esp_netif.h>
 #include <nvs_flash.h>
+#include <esp_ota_ops.h>
 #include <esp_event.h>
 #include <esp_netif.h>
 
@@ -127,7 +128,7 @@ static void supla_dev_state_change_callback(supla_dev_t *dev, supla_dev_state_t 
 
 static esp_err_t supla_device_init(void)
 {
-    supla_dev = supla_dev_create(bsp->id, NULL);
+    supla_dev = supla_dev_create(bsp->id, esp_ota_get_app_description()->version);
 
     supla_esp_generate_hostname(supla_dev, hostname, sizeof(hostname));
     supla_dev_set_flags(supla_dev, SUPLA_DEVICE_FLAG_CALCFG_ENTER_CFG_MODE);
