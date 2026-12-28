@@ -33,7 +33,6 @@
 #define RS_STORE_INTERVAL 10000 //ms
 
 static const char *TAG = "RS-CH";
-enum rs_state { RS_STATE_OPENING = -1, RS_STATE_IDLE = 0, RS_STATE_CLOSING = 1 };
 
 struct rs_nvs_state {
     int    active_func;
@@ -45,46 +44,18 @@ struct rs_nvs_state {
 };
 
 struct rs_channel_data {
-    SemaphoreHandle_t   mutex;
-    relay_t            *relay_open;
-    relay_t            *relay_close;
-    enum rs_state       state;
-    enum rs_state       last_state;
-    bool                calibration;
-    float               real_pos;   // 0 - closed; 100 - opened
-    int8_t              target_pos; // 0 - closed; 100 - opened
-    TickType_t          report_tick;
-    TickType_t          store_tick;
-    esp_timer_handle_t  timer;
-    struct rs_nvs_state nvs_state;
+    SemaphoreHandle_t      mutex;
+    const rollershutter_t *shutter;
+    rollershutter_motion_t state;
+    rollershutter_motion_t last_state;
+    bool                   calibration;
+    float                  real_pos; // 0 - open; 100 - closed
+    int8_t                 target_pos;
+    TickType_t             report_tick;
+    TickType_t             store_tick;
+    esp_timer_handle_t     timer;
+    struct rs_nvs_state    nvs_state;
 };
-
-static bool is_initialized_relay(const relay_t *relay)
-{
-    return relay && relay->initialized && relay->backend && relay->backend->set_state &&
-           relay->backend->get_state;
-}
-
-static int rs_set_outputs(struct rs_channel_data *data, enum rs_state state)
-{
-    int open_rc;
-    int close_rc;
-
-    switch (state) {
-    case RS_STATE_OPENING:
-        close_rc = relay_off(data->relay_close);
-        return close_rc == ESP_OK ? relay_on(data->relay_open) : close_rc;
-    case RS_STATE_CLOSING:
-        open_rc = relay_off(data->relay_open);
-        return open_rc == ESP_OK ? relay_on(data->relay_close) : open_rc;
-    case RS_STATE_IDLE:
-        open_rc = relay_off(data->relay_open);
-        close_rc = relay_off(data->relay_close);
-        return open_rc != ESP_OK ? open_rc : close_rc;
-    default:
-        return ESP_ERR_INVALID_ARG;
-    }
-}
 
 static int supla_rs_channel_get_base_function(supla_channel_t *ch)
 {
@@ -190,17 +161,17 @@ static int supla_rs_channel_internal_stop(supla_channel_t *ch)
 {
     struct rs_channel_data *data = supla_channel_get_data(ch);
 
-    if (data->state != RS_STATE_IDLE) {
+    if (data->state != ROLLERSHUTTER_STOPPED) {
         data->last_state = data->state;
         switch (data->last_state) {
-        case RS_STATE_CLOSING:
+        case ROLLERSHUTTER_CLOSING:
             //calibration completed
             if (data->calibration && data->target_pos == 100) {
                 data->calibration = false;
                 data->real_pos = 100;
             }
             break;
-        case RS_STATE_OPENING:
+        case ROLLERSHUTTER_OPENING:
             //calibration completed
             if (data->calibration && data->target_pos == 0) {
                 data->calibration = false;
@@ -212,16 +183,16 @@ static int supla_rs_channel_internal_stop(supla_channel_t *ch)
         }
     }
 
-    data->state = RS_STATE_IDLE;
+    data->state = ROLLERSHUTTER_STOPPED;
     data->target_pos = data->real_pos;
-    return rs_set_outputs(data, RS_STATE_IDLE);
+    return rollershutter_move(data->shutter, ROLLERSHUTTER_STOPPED);
 }
 
 static int supla_rs_set(supla_channel_t *ch, TSD_SuplaChannelNewValue *new_value)
 {
     char task = new_value->value[0];
     char tilt = new_value->value[1];
-    int  rc = ESP_OK;
+    int  rc = ESP_ERR_NOT_SUPPORTED;
 
     uint32_t open = ((new_value->DurationMS >> 0) & 0xFFFF) * 100;
     uint32_t close = ((new_value->DurationMS >> 16) & 0xFFFF) * 100;
@@ -252,53 +223,71 @@ static int supla_rs_set(supla_channel_t *ch, TSD_SuplaChannelNewValue *new_value
             rc = supla_rs_channel_set_target_position(ch, task - 10);
         break;
     }
-    return rc == ESP_OK ? SUPLA_RESULT_TRUE : rc;
+    if (rc != ESP_OK)
+        ESP_LOGE(TAG, "Shutter task %d failed: %s", task, esp_err_to_name(rc));
+    return rc == ESP_OK ? SUPLA_RESULT_TRUE : SUPLA_RESULT_FALSE;
+}
+
+static void report_position(supla_channel_t *ch, int8_t position, bool calibrating)
+{
+    int flags = calibrating ? RS_VALUE_FLAG_CALIBRATION_IN_PROGRESS : 0;
+    if (supla_rs_channel_get_base_function(ch) == SUPLA_CHANNELFNC_CONTROLLINGTHEFACADEBLIND) {
+        TDSC_FacadeBlindValue value = { .position = position, .flags = flags };
+        supla_channel_set_facadeblind_value(ch, &value);
+    } else {
+        TDSC_RollerShutterValue value = { .position = position, .flags = flags };
+        supla_channel_set_roller_shutter_value(ch, &value);
+    }
+}
+
+static void position_changed(void *arg, uint8_t position)
+{
+    report_position(arg, position, false);
 }
 
 static int supla_rs_tick(supla_channel_t *ch)
 {
     struct rs_channel_data *data = supla_channel_get_data(ch);
     const int               ch_num = supla_channel_get_assigned_number(ch);
-    int                     base_func, opening_time, closing_time; // tilting_time;
+    int                     opening_time, closing_time;
     float                   diff;
     int8_t                  position;
     int                     output_rc = ESP_OK;
     TickType_t              ticks = xTaskGetTickCount();
 
     CHANNEL_SEMAPHORE_TAKE(data->mutex);
-    base_func = supla_rs_channel_get_base_function(ch);
     opening_time = supla_rs_channel_get_opening_time(ch);
     closing_time = supla_rs_channel_get_closing_time(ch);
     //tilting_time = supla_rs_channel_get_tilting_time(ch); TODO
     position = data->real_pos;
 
     if (position == data->target_pos) {
-        data->state = RS_STATE_IDLE;
+        data->state = ROLLERSHUTTER_STOPPED;
     } else if (position > data->target_pos) {
-        data->state = RS_STATE_OPENING;
+        data->state = ROLLERSHUTTER_OPENING;
     } else if (position < data->target_pos) {
-        data->state = RS_STATE_CLOSING;
+        data->state = ROLLERSHUTTER_CLOSING;
     }
 
     switch (data->state) {
-    case RS_STATE_IDLE:
+    case ROLLERSHUTTER_STOPPED:
     default:
-        output_rc = rs_set_outputs(data, RS_STATE_IDLE);
+        output_rc = rollershutter_move(data->shutter, ROLLERSHUTTER_STOPPED);
         break;
-    case RS_STATE_OPENING:
+    case ROLLERSHUTTER_OPENING:
         diff = opening_time ? (100.0 * RS_TIMER_INTERVAL / opening_time) : 0;
         data->real_pos = (data->real_pos > 0) ? (data->real_pos - diff) : 0;
         if (diff && data->real_pos > data->target_pos) {
-            output_rc = rs_set_outputs(data, RS_STATE_OPENING);
+            output_rc = rollershutter_move(data->shutter, ROLLERSHUTTER_OPENING);
         } else {
             output_rc = supla_rs_channel_internal_stop(ch);
         }
         break;
-    case RS_STATE_CLOSING:
+    case ROLLERSHUTTER_CLOSING:
         diff = closing_time ? (100.0 * RS_TIMER_INTERVAL / closing_time) : 0;
         data->real_pos = (data->real_pos < 100) ? (data->real_pos + diff) : 100;
         if (diff && data->real_pos < data->target_pos) {
-            output_rc = rs_set_outputs(data, RS_STATE_CLOSING);
+            output_rc = rollershutter_move(data->shutter, ROLLERSHUTTER_CLOSING);
         } else {
             output_rc = supla_rs_channel_internal_stop(ch);
         }
@@ -306,48 +295,27 @@ static int supla_rs_tick(supla_channel_t *ch)
     }
 
     if (output_rc != ESP_OK)
-        ESP_LOGE(TAG, "Failed to apply roller relay state: %s", esp_err_to_name(output_rc));
+        ESP_LOGE(TAG, "Failed to apply shutter motion: %s", esp_err_to_name(output_rc));
 
     if (ticks - data->report_tick > pdMS_TO_TICKS(RS_REPORT_INTERVAL)) {
         data->report_tick = ticks;
 
-        if (data->state != RS_STATE_IDLE) {
+        if (data->state != ROLLERSHUTTER_STOPPED) {
             supla_log(LOG_INFO, "ch[%d] rs tick: %s position=%d target=%d last state=%d", ch_num,
-                      data->state == RS_STATE_IDLE    ? "IDLE" :
-                      data->state == RS_STATE_OPENING ? "OPENING" :
-                      data->state == RS_STATE_CLOSING ? "CLOSING" :
-                                                        "??",
+                      data->state == ROLLERSHUTTER_STOPPED ? "IDLE" :
+                      data->state == ROLLERSHUTTER_OPENING ? "OPENING" :
+                      data->state == ROLLERSHUTTER_CLOSING ? "CLOSING" :
+                                                             "??",
                       position, data->target_pos, data->last_state);
         }
 
-        switch (base_func) {
-        case SUPLA_CHANNELFNC_CONTROLLINGTHEROLLERSHUTTER: {
-            TDSC_RollerShutterValue rs_val = {
-                .position = (!data->calibration) ? data->real_pos : -1, // -1: calibration needed
-            };
-            if (data->calibration && data->state != RS_STATE_IDLE)
-                rs_val.flags |= RS_VALUE_FLAG_CALIBRATION_IN_PROGRESS;
-
-            supla_channel_set_roller_shutter_value(ch, &rs_val);
-        } break;
-        case SUPLA_CHANNELFNC_CONTROLLINGTHEFACADEBLIND: {
-            TDSC_FacadeBlindValue fb_val = {
-                .position = (!data->calibration) ? data->real_pos : -1, // -1: calibration needed
-                //.flags = RS_VALUE_FLAG_TILT_IS_SET                      //
-            };
-            if (data->calibration && data->state != RS_STATE_IDLE)
-                fb_val.flags |= RS_VALUE_FLAG_CALIBRATION_IN_PROGRESS;
-
-            supla_channel_set_facadeblind_value(ch, &fb_val);
-        } break;
-        default:
-            return 0;
-        }
+        report_position(ch, data->calibration ? -1 : data->real_pos,
+                        data->calibration && data->state != ROLLERSHUTTER_STOPPED);
     }
 
     if (ticks - data->store_tick > pdMS_TO_TICKS(RS_STORE_INTERVAL)) {
         data->store_tick = ticks;
-        if (data->state == RS_STATE_IDLE && data->nvs_state.stored_pos != data->real_pos) {
+        if (data->state == ROLLERSHUTTER_STOPPED && data->nvs_state.stored_pos != data->real_pos) {
             data->nvs_state.stored_pos = data->real_pos;
             supla_esp_nvs_channel_state_store(ch, &data->nvs_state, sizeof(data->nvs_state));
         }
@@ -474,33 +442,35 @@ static int supla_rs_on_calcfg_from_srv(supla_channel_t *ch, TSD_DeviceCalCfgRequ
 
 supla_channel_t *supla_rs_channel_create(const struct rs_channel_config *config)
 {
-    supla_channel_config_t supla_channel_config;
+    supla_channel_config_t  supla_channel_config;
     esp_timer_create_args_t timer_args = {
         .name = "rs",
         .dispatch_method = ESP_TIMER_TASK,
         .callback = rs_timer_event,
     };
     struct rs_channel_data *data;
-    supla_channel_t *ch;
-    int rc;
+    supla_channel_t        *ch;
+    int                     rc;
 
-    if (!config || !is_initialized_relay(config->relay_open) ||
-        !is_initialized_relay(config->relay_close) ||
-        config->relay_open == config->relay_close)
+    if (!config || !config->shutter || !config->shutter->backend)
         return NULL;
 
+    bool timed = !rollershutter_has_positioning(config->shutter);
     supla_channel_config = (supla_channel_config_t){
         .type = SUPLA_CHANNELTYPE_RELAY,
         .supported_functions = config->supported_functions,
-        .sync_values_onchange = true,
+        .sync_values_onchange = timed,
         .default_function = config->default_function,
-        .flags = SUPLA_CHANNEL_FLAG_CHANNELSTATE | SUPLA_CHANNEL_FLAG_RS_SBS_AND_STOP_ACTIONS,
-        .on_channel_init = supla_rs_channel_init,
+        .flags = SUPLA_CHANNEL_FLAG_CHANNELSTATE,
         .on_set_value = supla_rs_set,
-        .on_calcfg_req = supla_rs_on_calcfg_from_srv,
-        .on_config_set = supla_rs_config_to_srv,
-        .on_config_recv = supla_rs_config_from_srv
     };
+    if (timed) {
+        supla_channel_config.flags |= SUPLA_CHANNEL_FLAG_RS_SBS_AND_STOP_ACTIONS;
+        supla_channel_config.on_channel_init = supla_rs_channel_init;
+        supla_channel_config.on_calcfg_req = supla_rs_on_calcfg_from_srv;
+        supla_channel_config.on_config_set = supla_rs_config_to_srv;
+        supla_channel_config.on_config_recv = supla_rs_config_from_srv;
+    }
 
     ch = supla_channel_create(&supla_channel_config);
     if (!ch)
@@ -512,46 +482,39 @@ supla_channel_t *supla_rs_channel_create(const struct rs_channel_config *config)
         return NULL;
     }
 
+    data->shutter = config->shutter;
+    supla_channel_set_data(ch, data);
+    if (!timed) {
+        rc = rollershutter_set_listener(data->shutter, position_changed, ch);
+        if (rc != ESP_OK)
+            goto fail;
+        return ch;
+    }
     data->mutex = xSemaphoreCreateMutex();
     if (!data->mutex) {
-        free(data);
-        supla_channel_free(ch);
-        return NULL;
+        rc = ESP_ERR_NO_MEM;
+        goto fail;
     }
-
-    data->relay_open = config->relay_open;
-    data->relay_close = config->relay_close;
-    data->state = RS_STATE_IDLE;
-    data->last_state = data->state;
     data->real_pos = -1;
     data->target_pos = data->real_pos;
-    supla_channel_set_data(ch, data);
-    rc = rs_set_outputs(data, RS_STATE_IDLE);
-    if (rc != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to initialize roller relays: %s", esp_err_to_name(rc));
-        vSemaphoreDelete(data->mutex);
-        supla_channel_set_data(ch, NULL);
-        free(data);
-        supla_channel_free(ch);
-        return NULL;
-    }
-
+    rc = rollershutter_move(data->shutter, ROLLERSHUTTER_STOPPED);
     timer_args.arg = ch;
-
-    rc = esp_timer_create(&timer_args, &data->timer);
+    if (rc == ESP_OK)
+        rc = esp_timer_create(&timer_args, &data->timer);
     if (rc == ESP_OK)
         rc = esp_timer_start_periodic(data->timer, RS_TIMER_INTERVAL * 1000);
-    if (rc != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to start roller timer: %s", esp_err_to_name(rc));
-        if (data->timer)
-            esp_timer_delete(data->timer);
+    if (rc == ESP_OK)
+        return ch;
+fail:
+    ESP_LOGE(TAG, "Shutter initialization failed: %s", esp_err_to_name(rc));
+    if (data->timer)
+        esp_timer_delete(data->timer);
+    if (data->mutex)
         vSemaphoreDelete(data->mutex);
-        supla_channel_set_data(ch, NULL);
-        free(data);
-        supla_channel_free(ch);
-        return NULL;
-    }
-    return ch;
+    supla_channel_set_data(ch, NULL);
+    free(data);
+    supla_channel_free(ch);
+    return NULL;
 }
 
 int supla_rs_channel_delete(supla_channel_t *ch)
@@ -567,86 +530,73 @@ int supla_rs_channel_delete(supla_channel_t *ch)
     if (!data)
         return supla_channel_free(ch);
 
-    timer_rc = esp_timer_stop(data->timer);
-    if (timer_rc != ESP_OK && timer_rc != ESP_ERR_INVALID_STATE)
-        return timer_rc;
-    CHANNEL_SEMAPHORE_TAKE(data->mutex);
-    output_rc = supla_rs_channel_internal_stop(ch);
-    CHANNEL_SEMAPHORE_GIVE(data->mutex);
-    timer_rc = esp_timer_delete(data->timer);
-    if (timer_rc != ESP_OK)
-        return timer_rc;
+    if (data->timer) {
+        timer_rc = esp_timer_stop(data->timer);
+        if (timer_rc != ESP_OK && timer_rc != ESP_ERR_INVALID_STATE)
+            return timer_rc;
+        CHANNEL_SEMAPHORE_TAKE(data->mutex);
+        output_rc = supla_rs_channel_internal_stop(ch);
+        CHANNEL_SEMAPHORE_GIVE(data->mutex);
+        timer_rc = esp_timer_delete(data->timer);
+        if (timer_rc != ESP_OK)
+            return timer_rc;
+        vSemaphoreDelete(data->mutex);
+    } else {
+        output_rc = rollershutter_move(data->shutter, ROLLERSHUTTER_STOPPED);
+        int rc = rollershutter_set_listener(data->shutter, NULL, NULL);
+        if (rc != ESP_OK)
+            return rc;
+    }
 
     supla_channel_set_data(ch, NULL);
-    vSemaphoreDelete(data->mutex);
     free(data);
     int free_rc = supla_channel_free(ch);
     return output_rc != ESP_OK ? output_rc : free_rc;
 }
 
-int supla_rs_channel_move_stop(supla_channel_t *ch)
+static int move(supla_channel_t *ch, rollershutter_motion_t motion, bool or_stop)
 {
     struct rs_channel_data *data = supla_channel_get_data(ch);
-    int                     rc;
+    int                     rc = ESP_OK;
+
+    // Position feedback alone cannot distinguish a moving drive from a stopped one.
+    if (rollershutter_has_positioning(data->shutter))
+        return or_stop ? ESP_ERR_NOT_SUPPORTED : rollershutter_move(data->shutter, motion);
 
     CHANNEL_SEMAPHORE_TAKE(data->mutex);
-    rc = supla_rs_channel_internal_stop(ch);
+    if (motion == ROLLERSHUTTER_STOPPED || (or_stop && data->state != ROLLERSHUTTER_STOPPED)) {
+        rc = supla_rs_channel_internal_stop(ch);
+    } else {
+        data->state = motion;
+        data->target_pos = motion == ROLLERSHUTTER_OPENING ? 0 : 100;
+    }
     CHANNEL_SEMAPHORE_GIVE(data->mutex);
     return rc;
+}
+
+int supla_rs_channel_move_stop(supla_channel_t *ch)
+{
+    return move(ch, ROLLERSHUTTER_STOPPED, false);
 }
 
 int supla_rs_channel_move_down(supla_channel_t *ch)
 {
-    struct rs_channel_data *data = supla_channel_get_data(ch);
-
-    CHANNEL_SEMAPHORE_TAKE(data->mutex);
-    data->state = RS_STATE_CLOSING;
-    data->target_pos = 100;
-    CHANNEL_SEMAPHORE_GIVE(data->mutex);
-    return ESP_OK;
+    return move(ch, ROLLERSHUTTER_CLOSING, false);
 }
 
 int supla_rs_channel_move_up(supla_channel_t *ch)
 {
-    struct rs_channel_data *data = supla_channel_get_data(ch);
-
-    CHANNEL_SEMAPHORE_TAKE(data->mutex);
-    data->state = RS_STATE_OPENING;
-    data->target_pos = 0;
-    CHANNEL_SEMAPHORE_GIVE(data->mutex);
-    return ESP_OK;
+    return move(ch, ROLLERSHUTTER_OPENING, false);
 }
 
 int supla_rs_channel_move_down_or_stop(supla_channel_t *ch)
 {
-    struct rs_channel_data *data = supla_channel_get_data(ch);
-    int                     rc = ESP_OK;
-
-    CHANNEL_SEMAPHORE_TAKE(data->mutex);
-    if (data->state != RS_STATE_IDLE) {
-        rc = supla_rs_channel_internal_stop(ch);
-    } else {
-        data->state = RS_STATE_CLOSING;
-        data->target_pos = 100;
-    }
-    CHANNEL_SEMAPHORE_GIVE(data->mutex);
-    return rc;
+    return move(ch, ROLLERSHUTTER_CLOSING, true);
 }
 
 int supla_rs_channel_move_up_or_stop(supla_channel_t *ch)
 {
-    struct rs_channel_data *data = supla_channel_get_data(ch);
-    int                     rc = ESP_OK;
-
-    CHANNEL_SEMAPHORE_TAKE(data->mutex);
-    if (data->state != RS_STATE_IDLE) {
-        rc = supla_rs_channel_internal_stop(ch);
-    } else {
-        data->state = RS_STATE_OPENING;
-        data->target_pos = 0;
-    }
-    CHANNEL_SEMAPHORE_GIVE(data->mutex);
-    return rc;
+    return move(ch, ROLLERSHUTTER_OPENING, true);
 }
 
 int supla_rs_channel_step_by_step(supla_channel_t *ch)
@@ -654,20 +604,22 @@ int supla_rs_channel_step_by_step(supla_channel_t *ch)
     struct rs_channel_data *data = supla_channel_get_data(ch);
     int                     rc = ESP_OK;
 
+    if (rollershutter_has_positioning(data->shutter))
+        return ESP_ERR_NOT_SUPPORTED;
     CHANNEL_SEMAPHORE_TAKE(data->mutex);
-    if (data->state != RS_STATE_IDLE) {
+    if (data->state != ROLLERSHUTTER_STOPPED) {
         rc = supla_rs_channel_internal_stop(ch);
-    } else if (data->last_state == RS_STATE_OPENING) {
-        data->state = RS_STATE_CLOSING;
+    } else if (data->last_state == ROLLERSHUTTER_OPENING) {
+        data->state = ROLLERSHUTTER_CLOSING;
         data->target_pos = 100;
-    } else if (data->last_state == RS_STATE_CLOSING) {
-        data->state = RS_STATE_OPENING;
+    } else if (data->last_state == ROLLERSHUTTER_CLOSING) {
+        data->state = ROLLERSHUTTER_OPENING;
         data->target_pos = 0;
     } else if (data->real_pos < 50) {
-        data->state = RS_STATE_CLOSING;
+        data->state = ROLLERSHUTTER_CLOSING;
         data->target_pos = 100;
     } else {
-        data->state = RS_STATE_OPENING;
+        data->state = ROLLERSHUTTER_OPENING;
         data->target_pos = 0;
     }
     CHANNEL_SEMAPHORE_GIVE(data->mutex);
@@ -678,6 +630,10 @@ int supla_rs_channel_set_target_position(supla_channel_t *ch, int8_t target)
 {
     struct rs_channel_data *data = supla_channel_get_data(ch);
 
+    if (target < 0 || target > 100)
+        return ESP_ERR_INVALID_ARG;
+    if (rollershutter_has_positioning(data->shutter))
+        return rollershutter_set_position(data->shutter, target);
     CHANNEL_SEMAPHORE_TAKE(data->mutex);
     data->target_pos = target;
     CHANNEL_SEMAPHORE_GIVE(data->mutex);

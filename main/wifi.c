@@ -69,7 +69,7 @@ esp_err_t wifi_set_access_point_mode(const char *ap_ssid)
     ESP_LOGI(TAG, "set AP mode with SSID: %s", wifi_config.ap.ssid);
     esp_wifi_disconnect();
     ESP_ERROR_CHECK(esp_wifi_stop());
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
     esp_wifi_set_config(ESP_IF_WIFI_AP, &wifi_config);
     ESP_ERROR_CHECK(esp_wifi_start());
     return ESP_OK;

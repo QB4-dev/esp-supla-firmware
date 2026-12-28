@@ -8,13 +8,13 @@
 #define _SUPLA_BINARY_SENSOR_H_
 
 #include <esp-supla.h>
-#include <driver/gpio.h>
+#include <input.h>
 
 /**
- * @brief Configuration for a GPIO-based Supla binary sensor channel.
+ * @brief Configuration for a digital Supla binary sensor channel.
  */
 struct binary_sensor_config {
-    gpio_num_t   gpio;                /**< GPIO used as binary input. */
+    const input_t *input;             /**< Caller-owned digital input. */
     int          default_function;    /**< Default SUPLA_CHANNELFNC_* function. */
     unsigned int supported_functions; /**< Allowed SUPLA_BIT_FUNC_* function flags. */
 };
@@ -36,10 +36,10 @@ supla_channel_t *supla_binary_sensor_create(const struct binary_sensor_config *c
 int supla_binary_sensor_delete(supla_channel_t *ch);
 
 /**
- * @brief Read current local GPIO state (with inversion logic applied).
+ * @brief Read current local state (with inversion logic applied).
  *
  * @param ch Channel instance.
- * @return 0 or 1 for current input state.
+ * @return 0 or 1 for current input state, -1 on read failure.
  */
 int supla_binary_sensor_get_local(supla_channel_t *ch);
 

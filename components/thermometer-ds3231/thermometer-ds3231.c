@@ -1,5 +1,21 @@
 #include "include/thermometer-ds3231.h"
+#include <ds3231.h>
 #include <math.h>
+
+esp_err_t rtc_ds3231_init(i2c_dev_t *device, i2c_port_t port, gpio_num_t sda, gpio_num_t scl)
+{
+    return ds3231_init_desc(device, port, sda, scl);
+}
+
+esp_err_t rtc_ds3231_get_time(i2c_dev_t *device, struct tm *time)
+{
+    return ds3231_get_time(device, time);
+}
+
+esp_err_t rtc_ds3231_set_time(i2c_dev_t *device, struct tm *time)
+{
+    return ds3231_set_time(device, time);
+}
 
 static esp_err_t thermometer_ds3231_read_measurements(void *context, float *temperature_c,
                                                       float *humidity_percent)

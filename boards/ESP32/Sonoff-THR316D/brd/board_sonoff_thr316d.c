@@ -11,6 +11,7 @@
 #include <status-led.h>
 #include <led.h>
 #include <generic-input.h>
+#include <input-gpio.h>
 #include <relay-channel.h>
 #include <relay-gpio.h>
 #include <remote-hvac-relay-channel.h>
@@ -353,7 +354,7 @@ static void display_carousel_task(void *arg)
     }
 }
 
-static void switch_cb(gpio_num_t pin_num, input_event_t event, void *arg)
+static void switch_cb(uint8_t pin_num, input_event_t event, void *arg)
 {
     TRelayChannel_Value relay_value = {};
     EventBits_t         bits = device_get_event_bits();
@@ -477,7 +478,7 @@ static esp_err_t add_sensor_channel(supla_dev_t *dev)
         return ESP_ERR_INVALID_ARG;
     }
 
-    esp_err_t err = thermometer_dht_init(&dht_sensor, DHT_TYPE_AM2301, sensor_input_gpio);
+    esp_err_t err = thermometer_dht_init(&dht_sensor, THERMOMETER_AM2301, sensor_input_gpio);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to initialize DHT22: %s", esp_err_to_name(err));
         return err;
@@ -507,6 +508,7 @@ static esp_err_t add_sensor_channel(supla_dev_t *dev)
 
 esp_err_t board_supla_init(supla_dev_t *dev)
 {
+    esp_err_t  err;
     setting_t *led_setting = settings_pack_find(bsp->settings_pack, LED_SETTINGS_GR, "ONLINE");
 
     setting_t *dry_mode_setting;
@@ -666,10 +668,12 @@ esp_err_t board_supla_init(supla_dev_t *dev)
         }
     }
 
+    static input_gpio_t switch_input;
+    ESP_ERROR_CHECK(input_gpio_init(&switch_input, GPIO_NUM_0, GPIO_PULLUP_ONLY));
     const struct generic_input_config sw_conf = {
-        .gpio = GPIO_NUM_0,
+        .input = &switch_input.input,
+        .id = GPIO_NUM_0,
         .active_level = ACTIVE_LOW,
-        .pull_mode = PULL_UP,
         .action_trigger_caps = SUPLA_ACTION_CAP_SHORT_PRESS_x1 | SUPLA_ACTION_CAP_SHORT_PRESS_x2 |
                                SUPLA_ACTION_CAP_SHORT_PRESS_x3 | SUPLA_ACTION_CAP_SHORT_PRESS_x4 |
                                SUPLA_ACTION_CAP_SHORT_PRESS_x5,
